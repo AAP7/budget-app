@@ -17,6 +17,10 @@ class FakeGitHub {
   beforePatch: (() => Promise<void>) | null = null;
   isPrivate = true;
   canWrite = true;
+  /** Report this size in tree listings instead of the real one (simulate a huge file cheaply). */
+  fakeSize = new Map<string, number>();
+  /** Every URL fetched, and the init it was fetched with. */
+  urls: { url: string; init?: RequestInit }[] = [];
   n = 0;
 
   private async sha(kind: string, data: string): Promise<string> {
@@ -49,6 +53,7 @@ class FakeGitHub {
   }
 
   fetch: typeof fetch = async (input, init) => {
+    this.urls.push({ url: String(input), init });
     const url = new URL(String(input));
     const method = init?.method ?? 'GET';
     const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -95,7 +100,7 @@ class FakeGitHub {
         truncated: false,
         tree: [
           ...[...dirs].map((d) => ({ path: d, type: 'tree', sha: 'x', mode: '040000' })),
-          ...[...t].map(([p, s]) => ({ path: p, type: 'blob', sha: s, mode: '100644' })),
+          ...[...t].map(([p, s]) => ({ path: p, type: 'blob', sha: s, mode: '100644', size: this.fakeSize.get(p) ?? this.blobs.get(s)?.length })),
         ],
       });
     }
@@ -277,5 +282,70 @@ describe('GitHubTransport', () => {
     for (const [p, bytes] of gh.filesAtHead()) {
       if (p.startsWith('devices/')) expect(new TextDecoder().decode(bytes)).not.toMatch(/Groceries|Rent|Phone/);
     }
+  });
+});
+
+describe('GitHubTransport hardening', () => {
+  it('never overwrites a file another tab or device created during the push (422 race)', async () => {
+    const gh = new FakeGitHub();
+    await gh.commitFiles({ 'keys/keyring.json': new Uint8Array([1]) });
+    const t = mk(gh);
+    gh.beforePatch = async () => {
+      // Another tab of this same device wins the race for the same batch number.
+      await gh.commitFiles({ 'devices/me/1.bin': new Uint8Array([7, 7, 7]) });
+    };
+    const e = await t.putMany([{ path: 'devices/me/1.bin', bytes: new Uint8Array([5]) }], 'sync').then(() => null, (x) => x as GitHubError);
+    expect(e).toBeInstanceOf(GitHubError);
+    expect(e!.code).toBe('conflict');
+    expect(gh.filesAtHead().get('devices/me/1.bin')).toEqual(new Uint8Array([7, 7, 7]));
+  });
+
+  it('refuses to replace an existing file even without a race', async () => {
+    const gh = new FakeGitHub();
+    await gh.commitFiles({ 'keys/keyring.json': new Uint8Array([1]) });
+    const e = await mk(gh).putMany([{ path: 'keys/keyring.json', bytes: new Uint8Array([2]) }], 'sync').then(() => null, (x) => x as GitHubError);
+    expect(e?.code).toBe('conflict');
+    expect(gh.filesAtHead().get('keys/keyring.json')).toEqual(new Uint8Array([1]));
+  });
+
+  it('refuses a huge file before downloading it', async () => {
+    const gh = new FakeGitHub();
+    await gh.commitFiles({ 'devices/x/1.bin': new Uint8Array([1]) });
+    gh.fakeSize.set('devices/x/1.bin', 500 * 1024 * 1024);
+    const t = mk(gh);
+    await t.list('devices/');
+    gh.calls = [];
+    const e = await t.get('devices/x/1.bin').then(() => null, (x) => x as GitHubError);
+    expect(e?.code).toBe('too_large');
+    expect(gh.calls.some((c) => c.path.startsWith('/git/blobs/'))).toBe(false);
+  });
+
+  it('sends the token only to api.github.com, only in a header, without cookies or referrer', async () => {
+    const gh = new FakeGitHub();
+    const t = new GitHubTransport({ owner: 'me', repo: 'budget', token: 'good-token', fetchImpl: gh.fetch });
+    await setupSync(t, await generateDataKey(), newRecoveryCode());
+    await t.list('');
+    await t.checkAccess();
+    expect(gh.urls.length).toBeGreaterThan(3);
+    for (const { url, init } of gh.urls) {
+      expect(new URL(url).origin).toBe('https://api.github.com');
+      expect(url).not.toContain('good-token');
+      expect(init?.credentials).toBe('omit');
+      expect(init?.referrerPolicy).toBe('no-referrer');
+      expect(String(init?.body ?? '')).not.toContain('good-token');
+    }
+  });
+
+  it('rejects malformed tokens, repo and branch names before any request', async () => {
+    const gh = new FakeGitHub();
+    const make = (o: Partial<{ owner: string; repo: string; token: string; branch: string }>) => () =>
+      new GitHubTransport({ owner: 'me', repo: 'budget', token: 'good-token', fetchImpl: gh.fetch, ...o });
+    expect(make({ token: 'abc\r\nX-Evil: 1' })).toThrow(GitHubError);
+    expect(make({ token: '' })).toThrow(/token/);
+    expect(make({ repo: '..' })).toThrow(GitHubError);
+    expect(make({ owner: 'a/b' })).toThrow(GitHubError);
+    expect(make({ branch: '../../x' })).toThrow(GitHubError);
+    expect(make({ branch: 'main?x=1' })).toThrow(GitHubError);
+    expect(gh.urls).toHaveLength(0);
   });
 });

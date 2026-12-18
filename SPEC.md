@@ -95,7 +95,7 @@ Let `today` be an ISODate passed in (never read the clock inside core).
 - Pay split ("Pay this month" bar): monthlyPay; bills = billsPlanned; everyday = everydayBudget;
   savings = sum of goal.monthly + sum of borrowed.monthly; notPlanned = monthlyPay − the rest (can be negative → show "Over-planned by").
 - Goals: need per month = ceil((target − saved) / monthsLeft) where monthsLeft = months from NEXT month
-  through targetMonth inclusive (min 1). status: on track if monthly ≥ need, else short by need − monthly.
+  through targetMonth inclusive (min 1). status: contribution = monthly + any pay-back of a borrowed amount; on track if contribution ≥ need, else short by need − contribution.
   savedTotal = sum saved. savedByMonth: last 6 months from txns in 'savings' group categories (money moved to savings, positive amounts).
 - Accounts: balance = openingBalance + sum of txns on that account dated after balanceDate.
 
@@ -115,7 +115,9 @@ export function accountBalances(s: State): { account: Account; balance: Cents }[
 - easy if amount ≤ 25% of safeToSpend; tight if amount ≤ safeToSpend; else no.
 - easy: body "Safe to spend goes from $A to $B. That's still about $X a day until <month end>."
 - tight: options: wait for next paycheck (best; date = next payday from plan), buy now ($Y a day),
-  use a goal (the goal with most saved that has saved ≥ amount; show its new saved and the extra per month to stay on track).
+  use a goal (among goals with saved ≥ amount, the one with most saved, but emergency-type goals — named like
+  "emergency", "rainy day", "cushion", "safety" — come after every other goal: an emergency fund is the last resort
+  for a want; show its new saved and the extra per month, on top of its monthly + any pay-back, to stay on track).
 - no: options: save up (new goal at ~ (amount/3) per month, target = 3 months), spread over 3 months, borrow from emergency-type goal (largest saved).
 - lowest: project the chequing account balance day by day from today to the day before the payday after next:
   start = chequing balance; subtract the purchase today; add paychecks (monthlyPay / payDays.length on each pay day);

@@ -30,7 +30,11 @@
   );
   const reviewMinutes = $derived(Math.max(1, Math.round(m.unreviewed / 8)));
 
-  function acctNote(kind: string, balance: number): { text: string; tone: 'muted' | 'amber' | 'green' } {
+  function acctNote(kind: string, balance: number): { text: string; tone: 'muted' | 'amber' | 'green' | 'red' } {
+    if (kind !== 'credit' && balance < 0) {
+      const next = kind === 'chequing' && m.nextPayday ? ` · next paycheck ${date(m.nextPayday)}` : '';
+      return { text: `Below zero${next}`, tone: 'red' };
+    }
     if (kind === 'chequing') return { text: m.nextPayday ? `Next paycheck ${date(m.nextPayday)}` : 'Everyday account', tone: 'muted' };
     if (kind === 'savings') {
       const n = g.goals.length;
@@ -48,7 +52,7 @@
 <div class="screen tabbed">
   <div class="top">
     <div class="col">
-      <span class="small muted nowrap">{date(app.today, 'long')} · {plural(m.daysLeft, 'day')} left</span>
+      <span class="small muted"><span class="nowrap">{date(app.today, 'long')}</span> · <span class="nowrap">{plural(m.daysLeft, 'day')} left</span></span>
       <h1 class="h1">{date(app.today, 'month')}</h1>
     </div>
     <div class="right">
@@ -128,7 +132,7 @@
           <span class="name">{a.account.name}</span>
           <span class="xs note-{note.tone}">{note.text}</span>
         </span>
-        <b class="num">{money(a.balance, { cents: 'never' })}</b>
+        <b class="num" class:neg={a.account.kind !== 'credit' && a.balance < 0}>{money(a.balance, { cents: 'never' })}</b>
       </a>
     {:else}
       <p class="small muted empty">No accounts yet. <a href={href('/settings')}>Add one in Settings</a>.</p>
@@ -140,21 +144,21 @@
   .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .col { display: flex; flex-direction: column; min-width: 0; }
   .nowrap { white-space: nowrap; }
-  .right { display: flex; align-items: center; gap: 2px; }
+  .right { display: flex; align-items: center; gap: 2px; flex: none; }
   .gear { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 12px; margin-right: -10px; }
 
-  .safe { background: var(--ink); color: #fff; border-radius: 20px; padding: 18px 18px 16px; display: flex; flex-direction: column; gap: 6px; }
+  .safe { background: var(--hero); color: #fff; border-radius: 20px; padding: 18px 18px 16px; display: flex; flex-direction: column; gap: 6px; }
   .soft { color: #c9ced3; }
   .warm { color: #f2b48a; }
   .cool { color: #9fd8b6; }
   .big { font-size: 52px; line-height: 1; letter-spacing: -0.01em; }
   .bar { position: relative; height: 10px; background: #343b43; border-radius: 99px; margin-top: 10px; }
-  .bar-fill { height: 10px; background: #fff; border-radius: 99px; }
+  .bar-fill { height: 10px; background: var(--hero-fill); border-radius: 99px; }
   .bar-pace { position: absolute; top: -4px; width: 2px; height: 18px; background: #7fb2ff; margin-left: -1px; }
   .bar-legend { display: flex; justify-content: space-between; font-size: 12px; color: #c9ced3; gap: 8px; }
 
-  .afford { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 16px; background: var(--blue); border-radius: 16px; color: #fff; }
-  .afford:hover { background: var(--blue-dark); color: #fff; }
+  .afford { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 16px; background: var(--blue-bg); border-radius: 16px; color: #fff; }
+  .afford:hover { background: var(--blue-bg-hover); color: #fff; }
   .grow { flex: 1; min-width: 0; font-weight: 600; }
   .row .grow { font-weight: 400; }
   .check { background: rgba(255, 255, 255, 0.16); border-radius: 10px; padding: 6px 12px; font-size: 15px; }
@@ -175,6 +179,8 @@
   .note-muted { color: var(--muted); }
   .note-amber { color: var(--amber); }
   .note-green { color: var(--green); }
+  .note-red, .neg { color: var(--red); }
+  .acc b { white-space: nowrap; }
   .empty { padding: 10px 0; }
   .remind { display: flex; flex-direction: column; gap: 10px; }
   .r-btns { display: flex; gap: 8px; justify-content: flex-end; }

@@ -3,6 +3,7 @@
 import { openStore, emptyState, type Store } from '../core/store';
 import type { ISODate, State } from '../core/types';
 import { iso } from '../core/dates';
+import { toSessionKey } from '../core/crypto';
 import { loadVault, type VaultRecord } from './lib/vault';
 import { kvWipe } from './lib/kv';
 import { syncService } from './lib/sync.svelte';
@@ -32,6 +33,7 @@ class AppSession {
   key: CryptoKey | null = null;
   #unsub: (() => void) | null = null;
   #hiddenAt = 0;
+  #hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 
   toReviewCount = $derived(Object.values(this.state.txns).filter((t) => !t.reviewed).length);
 
@@ -46,7 +48,14 @@ class AppSession {
   #onVisibility() {
     if (document.visibilityState === 'hidden') {
       this.#hiddenAt = Date.now();
+      // Lock even if the app is never shown again, so the key does not sit in memory for days.
+      // (Browsers may delay timers in the background; the check on return below still applies.)
+      clearTimeout(this.#hiddenTimer);
+      this.#hiddenTimer = setTimeout(() => {
+        if (this.phase === 'ready' && document.visibilityState === 'hidden') this.lock();
+      }, LOCK_AFTER_MS);
     } else {
+      clearTimeout(this.#hiddenTimer);
       this.today = localToday();
       if (this.phase === 'ready' && this.#hiddenAt && Date.now() - this.#hiddenAt > LOCK_AFTER_MS) this.lock();
       else if (this.phase === 'ready') void syncService.maybeAutoSync();
@@ -56,6 +65,8 @@ class AppSession {
 
   /** Open the encrypted store with an unwrapped data key. */
   async openWith(key: CryptoKey, deviceId: string) {
+    // Hold only a non-extractable copy in memory: page scripts can use it but not read it out.
+    key = await toSessionKey(key);
     const store = await openStore({ dbName: STORE_DB, deviceId, key });
     this.key = key;
     this.store = store;
@@ -74,6 +85,7 @@ class AppSession {
   }
 
   lock() {
+    clearTimeout(this.#hiddenTimer);
     this.resumeHash = location.hash;
     this.#unsub?.();
     this.#unsub = null;
@@ -107,7 +119,13 @@ class AppSession {
             }),
         ),
     );
+    // Small UI flags and the offline copy of the app itself: nothing secret, but "wipe" means everything.
+    try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage may be disabled */ }
+    try {
+      if (typeof caches !== 'undefined') await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    } catch { /* ignore */ }
     this.vault = null;
+    this.resumeHash = '';
     this.phase = 'welcome';
     location.hash = '#/';
   }

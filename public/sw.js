@@ -1,7 +1,7 @@
 /* Budget service worker: cache-first app shell, same-origin only.
    Never touches other origins (api.github.com sync traffic goes straight to the network). */
-const VERSION = 'budget-shell-v1';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const VERSION = 'budget-shell-v2';
+const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

@@ -64,3 +64,63 @@ describe('format', () => {
     expect(formatAgo(now - 34 * 86_400_000, now)).toBe('34 days ago');
   });
 });
+
+describe('dates: edge cases (review)', () => {
+  it('years below 100 are not shifted into the 1900s', () => {
+    expect(D.addDays('0026-12-31', 1)).toBe('0027-01-01');
+    expect(D.diffDays('0026-12-18', '2026-12-18')).toBe(730485);
+    expect(D.daysInMonth('0004-02')).toBe(29); // year 4 was a leap year, 1904 too, but 0100 was not
+    expect(D.daysInMonth('0100-02')).toBe(28);
+    expect(D.isISODate('0100-02-29')).toBe(false);
+    expect(D.weekday('0001-01-01')).toBe(1); // proleptic Gregorian: Monday
+  });
+
+  it('leap years and month ends', () => {
+    expect(D.daysInMonth('2100-02')).toBe(28);
+    expect(D.daysInMonth('2000-02')).toBe(29);
+    expect(D.addDays('2028-02-28', 1)).toBe('2028-02-29');
+    expect(D.addDays('2028-02-29', 1)).toBe('2028-03-01');
+    expect(D.diffDays('2028-02-01', '2028-03-01')).toBe(29);
+    expect(D.monthEnd('2028-02-10')).toBe('2028-02-29');
+    expect(D.daysInclusive('2026-12-18', '2026-12-31')).toBe(14);
+    expect(D.daysInclusive('2026-12-31', '2026-12-18')).toBe(0);
+    expect(D.addMonths('2026-01', -1)).toBe('2025-12');
+    expect(D.dayInMonth('2028-02', 30)).toBe('2028-02-29');
+    expect(D.dayInMonth('2026-12', 0)).toBe('2026-12-01');
+    expect(D.dayInMonth('2026-12', Number.NaN)).toBe('2026-12-01');
+  });
+
+  it('weekStartOf tolerates a week start outside 0..6 (7 = Sunday, ISO style)', () => {
+    expect(D.weekStartOf('2026-12-13', 7)).toBe('2026-12-13'); // Sunday
+    expect(D.weekStartOf('2026-12-18', 7)).toBe('2026-12-13');
+    expect(D.weekStartOf('2026-12-18', 8)).toBe('2026-12-14');
+    expect(D.weekStartOf('2026-12-18', -6)).toBe('2026-12-14');
+    expect(D.weekStartOf('2026-12-13', 8)).toBe('2026-12-07'); // a Sunday, Monday start
+    expect(D.weekStartOf('2026-12-13', 1)).toBe('2026-12-07');
+  });
+
+  it('pay dates at year end and in February of a leap year', () => {
+    expect(D.nextPayDate('2026-12-31', [31])).toBe('2027-01-31');
+    expect(D.nextPayDate('2027-01-31', [31])).toBe('2027-02-28');
+    expect(D.nextPayDate('2028-02-28', [31])).toBe('2028-02-29');
+    expect(D.payDatesInMonth('2026-12', [31, 15, 15])).toEqual(['2026-12-15', '2026-12-31']);
+  });
+});
+
+describe('format: edge cases (review)', () => {
+  it('money never prints NaN or Infinity', () => {
+    expect(formatMoney(Number.NaN)).toBe('—');
+    expect(formatMoney(Number.POSITIVE_INFINITY)).toBe('—');
+    expect(formatMoney(-0)).toBe('$0');
+    expect(formatMoney(5)).toBe('$0.05');
+    expect(formatMoney(-50, { cents: 'never' })).toBe('−$1'); // rounds half away from zero, like +50
+    expect(formatMoney(50, { cents: 'never' })).toBe('$1');
+    expect(formatMoney(100000000)).toBe('$1,000,000');
+  });
+
+  it('dates in years below 100 and bad input do not throw or shift', () => {
+    expect(formatDate('0026-12-18', 'medium')).toBe('Dec 18, 26');
+    expect(formatDate('not-a-date', 'short')).toBe('not-a-date');
+    expect(formatDate('2028-02-29', 'long')).toBe('Tuesday, Feb 29');
+  });
+});

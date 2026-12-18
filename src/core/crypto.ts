@@ -123,6 +123,21 @@ export function generateDataKey(): Promise<CryptoKey> {
   return subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
 
+/** A non-extractable copy of a data key, for holding in memory while the app is unlocked.
+ *  Script running in the page (e.g. a malicious browser extension or an injected script) can then
+ *  use the key but cannot read its bytes and carry them off. The raw bytes exist only briefly here
+ *  and are zeroed. Already non-extractable keys are returned as they are. Re-wrapping (new PIN,
+ *  sync setup) needs an extractable key: get a fresh one from unwrapWithPin / unwrapWithRecovery. */
+export async function toSessionKey(key: CryptoKey): Promise<CryptoKey> {
+  if (!key.extractable) return key;
+  const raw = new Uint8Array(await subtle.exportKey('raw', key));
+  try {
+    return await subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  } finally {
+    raw.fill(0);
+  }
+}
+
 /** True if two (extractable) keys hold the same bytes. */
 export async function sameKey(a: CryptoKey, c: CryptoKey): Promise<boolean> {
   const [x, y] = await Promise.all([subtle.exportKey('raw', a), subtle.exportKey('raw', c)]);

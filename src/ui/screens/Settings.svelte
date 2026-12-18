@@ -272,8 +272,8 @@
   </details>
 
   <section class="card list">
-    <a href={href('/import')} class="row"><span class="grow">Import a bank file (CSV, OFX, QFX)</span><Icon name="chevron" size={16} stroke="#59616A" /></a>
-    <a href={href('/sync')} class="row"><span class="grow">Sync and security</span><Icon name="chevron" size={16} stroke="#59616A" /></a>
+    <a href={href('/import')} class="row"><span class="grow h2">Import a bank file <span class="muted xs nb">CSV, OFX, QFX</span></span><Icon name="chevron" size={16} stroke="#59616A" /></a>
+    <a href={href('/sync')} class="row"><span class="grow h2">Sync and security</span><Icon name="chevron" size={16} stroke="#59616A" /></a>
   </section>
 
   <details class="card sec" open={section === 'backup'}>
@@ -341,6 +341,8 @@
   .as-btn { width: 100%; border: 0; border-bottom: 1px solid var(--line2); background: transparent; text-align: left; padding: 0; font-size: 15px; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .red { color: var(--red); }
+  .h2 .nb { font-weight: 400; margin-left: 4px; }
+  .row .grow.h2 { display: block; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .file { min-height: 44px; }
   .check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 14px; }

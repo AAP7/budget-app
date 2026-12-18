@@ -1,6 +1,7 @@
 // "Can I afford it?" — a verdict, options, and the lowest chequing balance ahead.
-import { addDays, addMonths, daysInMonth, monthOf, nextPayDate, parts, payDatesInMonth } from './dates';
+import { addDays, addMonths, dayInMonth, daysInMonth, diffMonths, monthOf, nextPayDate, parts } from './dates';
 import { formatDate, formatDollars, plural } from './format';
+import { stateForMonth } from './spread';
 import {
   activeCategories,
   activeGoals,
@@ -75,7 +76,11 @@ export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBa
   const after = next ? nextPayDate(next, payDays) : null;
   const until = after ? addDays(after, -1) : addDays(today, 30);
 
-  const perPay = payDays.length ? Math.round(s.plan.monthlyPay / new Set(payDays).size) : 0;
+  // One paycheck per entry in payDays; two entries that clamp to the same date (30 and 31 in
+  // February) both pay on that date.
+  const uniqueDays = [...new Set(payDays)];
+  const perPay = uniqueDays.length ? Math.round((Number.isFinite(s.plan.monthlyPay) ? s.plan.monthlyPay : 0) / uniqueDays.length) : 0;
+  const paysOn = (d: ISODate) => uniqueDays.filter((p) => dayInMonth(monthOf(d), p) === d).length;
   const thisMonth = monthOf(today);
   const sum = monthSummary(s, today);
   const unpaidByDate = new Map<ISODate, Cents>();
@@ -90,7 +95,7 @@ export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBa
   let low = { balance: Infinity, date: today };
   for (let d = today; d <= until; d = addDays(d, 1)) {
     const ym = monthOf(d);
-    if (d > today && payDatesInMonth(ym, payDays).includes(d)) bal += perPay;
+    if (d > today) bal += perPay * paysOn(d);
     if (ym === thisMonth) bal -= unpaidByDate.get(d) ?? 0;
     else for (const b of bills) if (billDueDate(b, ym) === d) bal -= b.monthlyBudget;
     // Cumulative rounding so a month's daily amounts add up to the budget exactly.
@@ -102,15 +107,19 @@ export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBa
   return { balance: low.balance, date: low.date, belowZero: low.balance < 0, until, hasAccount: !!acct };
 }
 
+/** A goal that is named like an emergency fund / safety cushion. */
+export const isEmergencyGoal = (g: Goal) => /emergenc|rainy|cushion|safety/i.test(g.name);
+
 /** Goal most likely to be the emergency fund: name match, else the largest saved. */
 function emergencyGoal(goals: Goal[]): Goal | null {
-  const named = goals.filter((g) => /emergenc|rainy|cushion|safety/i.test(g.name));
+  const named = goals.filter(isEmergencyGoal);
   const pool = named.length ? named : goals;
   return pool.slice().sort((a, b) => b.saved - a.saved)[0] ?? null;
 }
 
 export function affordCheck(s: State, today: ISODate, amount: Cents): AffordResult {
-  amount = Math.max(0, Math.round(amount));
+  s = stateForMonth(s, monthOf(today));
+  amount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
   const locale = s.settings.locale;
   const $ = (c: Cents) => formatDollars(c, { locale, currency: s.settings.currency });
   /** Per-day amounts are floored to whole dollars for display (never promise more than there is). */
@@ -170,11 +179,17 @@ export function affordCheck(s: State, today: ISODate, amount: Cents): AffordResu
       best: !payday,
       action: 'buy',
     });
-    const source = goals.filter((g) => g.saved >= amount).sort((a, b) => b.saved - a.saved)[0];
+    // Use a goal: one that can cover the whole amount, most saved first. A want should come out
+    // of the emergency fund only as a last resort, so emergency-type goals go after all others.
+    const source = goals
+      .filter((g) => g.saved >= amount)
+      .sort((a, b) => Number(isEmergencyGoal(a)) - Number(isEmergencyGoal(b)) || b.saved - a.saved)[0];
     if (source) {
       const after = goalRow({ ...source, saved: source.saved - amount }, today);
-      const extra = Math.max(0, after.need - source.monthly);
-      const when = formatDate(source.targetMonth, 'monthYear', locale);
+      // Extra needed on top of what already goes in (monthly + any pay-back).
+      const extra = after.short;
+      const monthsAway = diffMonths(m.month, source.targetMonth);
+      const when = formatDate(source.targetMonth, monthsAway >= 1 && monthsAway <= 11 ? 'month' : 'monthYear', locale);
       options.push({
         title: `Take it from ${source.name}`,
         tag: 'From savings',

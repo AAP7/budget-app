@@ -11,6 +11,8 @@ export interface Clock {
 }
 
 const HLC_RE = /^(\d{15})\.(\d{6})$/;
+const MAX_COUNTER = 999_999;
+const MAX_MS = 999_999_999_999_999;
 
 export function formatHlc(ms: number, counter: number): string {
   return `${String(ms).padStart(15, '0')}.${String(counter).padStart(6, '0')}`;
@@ -35,12 +37,19 @@ export function createClock(now: () => number, start?: string): Clock {
   }
   return {
     tick() {
-      const wall = Math.floor(now());
+      const raw = Math.floor(now());
+      // A broken clock (NaN, negative, absurd) must not break the format; fall back to logical time.
+      const wall = Number.isFinite(raw) && raw >= 0 && raw <= MAX_MS ? raw : 0;
       if (wall > ms) {
         ms = wall;
         counter = 0;
-      } else {
+      } else if (counter < MAX_COUNTER) {
         counter++;
+      } else {
+        // Counter would overflow its 6 digits (a million changes in one ms, or a remote clock
+        // far ahead): borrow the next millisecond so timestamps stay valid and increasing.
+        ms++;
+        counter = 0;
       }
       return formatHlc(ms, counter);
     },

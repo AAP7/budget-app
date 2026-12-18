@@ -32,7 +32,7 @@
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
     max-width: 480px; margin: 0 auto;
     height: calc(76px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
-    background: #fff; border-top: 1px solid var(--line);
+    background: var(--card); border-top: 1px solid var(--line);
     display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center; font-size: 11px;
   }
   .tab {
@@ -41,11 +41,11 @@
   }
   .tab[aria-current='page'] { color: var(--ink); font-weight: 600; }
   .ico { position: relative; display: flex; }
-  .dot { position: absolute; top: -1px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); border: 2px solid #fff; }
+  .dot { position: absolute; top: -1px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); border: 2px solid var(--card); }
   .center { display: flex; justify-content: center; }
   .add {
-    width: 52px; height: 52px; border-radius: 26px; background: var(--blue); color: #fff;
+    width: 52px; height: 52px; border-radius: 26px; background: var(--blue-bg); color: #fff;
     display: flex; align-items: center; justify-content: center;
   }
-  .add:hover { background: var(--blue-dark); color: #fff; }
+  .add:hover { background: var(--blue-bg-hover); color: #fff; }
 </style>

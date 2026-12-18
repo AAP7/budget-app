@@ -17,6 +17,7 @@ import {
   weekStartOf,
 } from './dates';
 import { formatDate, formatDollars, plural } from './format';
+import { stateForMonth } from './spread';
 import type { Account, Category, Cents, Goal, ID, ISODate, State, Txn, YearMonth } from './types';
 
 // ------------------------------------------------------------------ category helpers
@@ -38,19 +39,27 @@ export function activeCategories(s: State, group?: Category['group']): Category[
 /** A txn's money per category: its splits if present, else the whole amount. */
 export function allocations(s: State, t: Txn): { category: Category | null; amount: Cents }[] {
   if (t.splits && t.splits.length) {
-    return t.splits.map((sp) => ({ category: resolveCategory(s, sp.categoryId), amount: sp.amount }));
+    return t.splits.map((sp) => ({ category: resolveCategory(s, sp.categoryId), amount: cents(sp.amount) }));
   }
-  return [{ category: resolveCategory(s, t.categoryId), amount: t.amount }];
+  return [{ category: resolveCategory(s, t.categoryId), amount: cents(t.amount) }];
 }
 
-const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+/** Sum of cents. A corrupt value (NaN, Infinity, missing) counts as 0 instead of poisoning every total. */
+const sum = (xs: number[]) => xs.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+/** A stored amount as usable cents (corrupt → 0). */
+const cents = (v: unknown): Cents => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+/** Round to a multiple of `step`, halves away from zero (so −$45 → −$50 like +$45 → +$50). */
+const roundTo = (v: number, step: number) => (Math.sign(v) * Math.round(Math.abs(v) / step) * step) || 0;
 
 export const billsPlannedOf = (s: State) => sum(activeCategories(s, 'bills').map((c) => c.monthlyBudget));
 export const everydayBudgetOf = (s: State) => sum(activeCategories(s, 'everyday').map((c) => c.monthlyBudget));
 export const activeGoals = (s: State) => Object.values(s.goals).filter((g) => !g.archived);
+/** Monthly pay-back into a goal; 0 once nothing is left to pay back. */
+export const paybackOf = (g: Goal): Cents => (g.borrowed && cents(g.borrowed.amount) > 0 ? cents(g.borrowed.monthly) : 0);
+/** Money going into a goal each month: its own monthly amount plus any pay-back. */
+export const contributionOf = (g: Goal): Cents => cents(g.monthly) + paybackOf(g);
 /** Goal contributions + borrowed pay-backs per month. */
-export const savingsPlannedOf = (s: State) =>
-  sum(activeGoals(s).map((g) => g.monthly + (g.borrowed?.monthly ?? 0)));
+export const savingsPlannedOf = (s: State) => sum(activeGoals(s).map(contributionOf));
 
 /** Count of txns waiting in Review. */
 export const unreviewedCount = (s: State) => Object.values(s.txns).filter((t) => !t.reviewed).length;
@@ -91,7 +100,7 @@ export interface EverydayRow {
   budget: Cents;
   /** budget − spent (negative when over). */
   left: Cents;
-  /** spent / budget as a fraction (1 when there is spending but no budget). */
+  /** spent / budget as a fraction, never below 0 (1 when there is spending but no budget). */
   pct: number;
   /** spent/budget > 0.85. */
   warn: boolean;
@@ -169,7 +178,7 @@ export interface MonthSummary {
   pace: Cents;
   /** spent − pace (positive = over pace). */
   paceDiff: Cents;
-  /** paceDiff rounded to the nearest $10, for display. */
+  /** paceDiff rounded to the nearest $10 (halves away from zero), for display. */
   paceDiffRounded: Cents;
   /** spent / planned (fraction, may exceed 1). */
   spentPct: number;
@@ -238,6 +247,7 @@ export function paySplit(s: State): PaySplit {
 }
 
 export function monthSummary(s: State, today: ISODate): MonthSummary {
+  s = stateForMonth(s, monthOf(today));
   const month = monthOf(today);
   const dim = daysInMonth(today);
   const day = parts(today).d;
@@ -253,7 +263,7 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
       const daysUntilDue = diffDays(today, dueDate);
       return {
         category: c,
-        planned: c.monthlyBudget,
+        planned: cents(c.monthlyBudget),
         paid: tot.byCategory.get(c.id) ?? 0,
         isPaid,
         dueDate,
@@ -275,10 +285,10 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
 
   const row = (id: ID, name: string, category: Category | null, budget: Cents): EverydayRow => {
     const spent = tot.byCategory.get(id) ?? 0;
-    const pct = budget > 0 ? spent / budget : spent > 0 ? 1 : 0;
+    const pct = Math.max(0, budget > 0 ? spent / budget : spent > 0 ? 1 : 0);
     return { id, name, category, spent, budget, left: budget - spent, pct, warn: budget > 0 ? pct > 0.85 : spent > 0 };
   };
-  const everyday = activeCategories(s, 'everyday').map((c) => row(c.id, c.name, c, c.monthlyBudget));
+  const everyday = activeCategories(s, 'everyday').map((c) => row(c.id, c.name, c, cents(c.monthlyBudget)));
   // Archived everyday categories still show if they have spending this month.
   for (const c of Object.values(s.categories)) {
     if (c.group === 'everyday' && c.archived && !c.mergedInto && tot.byCategory.get(c.id)) {
@@ -322,7 +332,7 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
     const text =
       r.spent > r.budget
         ? `${r.name} is ${formatDollars(r.spent - r.budget, { locale })} over budget`
-        : `${r.name} is at ${Math.round(r.pct * 100)}% with ${plural(daysLeft, 'day')} left`;
+        : `${r.name} is at ${r.spent === r.budget ? 100 : Math.min(99, Math.round(r.pct * 100))}% with ${plural(daysLeft, 'day')} left`;
     flags.push({ kind: 'category', text, tone: 'warn', refId: r.id });
   }
   if (goals.shortTotal > 0) {
@@ -355,7 +365,7 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
     planned,
     pace,
     paceDiff,
-    paceDiffRounded: Math.round(paceDiff / 1000) * 1000,
+    paceDiffRounded: roundTo(paceDiff, 1000),
     spentPct: planned > 0 ? spent / planned : 0,
     pacePct: planned > 0 ? pace / planned : 0,
     everyday,
@@ -385,9 +395,14 @@ export interface GoalRow {
   monthsLeft: number;
   /** ceil(remaining / monthsLeft). */
   need: Cents;
-  /** monthly ≥ need. */
+  /**
+   * Money going into the goal each month: goal.monthly + any borrowed pay-back (a pay-back refills
+   * the goal, and pay split / receipt already count it as savings). Show this as "$400/mo".
+   */
+  contribution: Cents;
+  /** contribution ≥ need. */
   onTrack: boolean;
-  /** max(0, need − monthly). */
+  /** max(0, need − contribution). */
   short: Cents;
   /** saved / target (fraction, capped at 1). */
   pct: number;
@@ -399,7 +414,7 @@ export interface GoalsSummary {
   goals: GoalRow[];
   savedTotal: Cents;
   targetTotal: Cents;
-  /** Sum of goal.monthly. */
+  /** Sum of contributions (goal.monthly + pay-backs): "You save $800". */
   monthlyTotal: Cents;
   /** Sum of short across goals. */
   shortTotal: Cents;
@@ -413,18 +428,22 @@ export function monthsLeftFor(targetMonth: YearMonth, today: ISODate): number {
 }
 
 export function goalRow(g: Goal, today: ISODate): GoalRow {
-  const remaining = Math.max(0, g.target - g.saved);
+  const target = cents(g.target);
+  const saved = cents(g.saved);
+  const remaining = Math.max(0, target - saved);
   const monthsLeft = monthsLeftFor(g.targetMonth, today);
   const need = Math.ceil(remaining / monthsLeft);
+  const contribution = contributionOf(g);
   return {
     goal: g,
     remaining,
     monthsLeft,
     need,
-    onTrack: g.monthly >= need,
-    short: Math.max(0, need - g.monthly),
-    pct: g.target > 0 ? Math.min(1, g.saved / g.target) : 1,
-    done: g.saved >= g.target,
+    contribution,
+    onTrack: contribution >= need,
+    short: Math.max(0, need - contribution),
+    pct: target > 0 ? Math.min(1, Math.max(0, saved / target)) : 1,
+    done: saved >= target,
   };
 }
 
@@ -446,7 +465,7 @@ export function goalsSummary(s: State, today: ISODate): GoalsSummary {
     goals,
     savedTotal: sum(goals.map((g) => g.goal.saved)),
     targetTotal: sum(goals.map((g) => g.goal.target)),
-    monthlyTotal: sum(goals.map((g) => g.goal.monthly)),
+    monthlyTotal: sum(goals.map((g) => g.contribution)),
     shortTotal: sum(goals.map((g) => g.short)),
     savedByMonth: months.map((month) => ({ month, amount: byMonth.get(month)! })),
   };
@@ -459,11 +478,11 @@ const KIND_ORDER: Record<Account['kind'], number> = { chequing: 0, savings: 1, c
 /** Balance = openingBalance + txns on the account dated after balanceDate. Archived accounts are left out. */
 export function accountBalances(s: State): { account: Account; balance: Cents }[] {
   const bal = new Map<ID, Cents>();
-  for (const a of Object.values(s.accounts)) bal.set(a.id, a.openingBalance);
+  for (const a of Object.values(s.accounts)) bal.set(a.id, cents(a.openingBalance));
   for (const t of Object.values(s.txns)) {
     const a = s.accounts[t.accountId];
     if (!a || t.deleted || t.date <= a.balanceDate) continue;
-    bal.set(a.id, bal.get(a.id)! + t.amount);
+    bal.set(a.id, bal.get(a.id)! + cents(t.amount));
   }
   return Object.values(s.accounts)
     .filter((a) => !a.archived)

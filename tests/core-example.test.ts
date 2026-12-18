@@ -42,9 +42,19 @@ describe('example world (mockups)', () => {
     expect(row('Transport').spent).toBe(9600);
     expect(row('Shopping').spent).toBe(6400);
     expect(row('Health').spent).toBe(3800);
-    expect(row('Fun').spent).toBe(31100);
-    expect(row('Uncategorised').spent).toBe(6000);
-    expect(m.pay).toEqual({ monthlyPay: 476000, bills: 191000, everyday: 169000, savings: 96000, notPlanned: 20000, overPlanned: false });
+    expect(row('Fun').spent).toBe(37100); // mockup: $371 of $500
+    expect(m.everyday.find((r) => r.id === 'uncategorised')).toBeUndefined();
+    // Mockup rows add up to everyday spent: 410 + 203 + 96 + 64 + 38 + 371 = 1,182
+    expect(m.everyday.map((r) => [r.name, r.spent / 100, r.budget / 100])).toEqual([
+      ['Eating out', 203, 220],
+      ['Fun', 371, 500],
+      ['Groceries', 410, 550],
+      ['Health', 38, 90],
+      ['Shopping', 64, 150],
+      ['Transport', 96, 180],
+    ]);
+    // Mockup: Pay this month $4,760 = Fixed bills $1,910 + Everyday $1,690 + To savings $800 + Not planned yet $360
+    expect(m.pay).toEqual({ monthlyPay: 476000, bills: 191000, everyday: 169000, savings: 80000, notPlanned: 36000, overPlanned: false });
   });
 
   it('week', () => {
@@ -67,6 +77,14 @@ describe('example world (mockups)', () => {
     const laptop = g.goals.find((x) => x.goal.name === 'New laptop')!;
     expect(laptop).toMatchObject({ monthsLeft: 6, need: 23334, short: 3334, onTrack: false });
     expect(g.goals.filter((x) => x.onTrack).length).toBe(2);
+    // Goals mockup: "Your goals need $833 a month. You save $800, so you're $33 short."
+    expect(g.monthlyTotal).toBe(80000);
+    expect(Math.round(g.shortTotal / 100)).toBe(33);
+    expect(g.goals.map((x) => [x.goal.name, x.contribution / 100, x.onTrack])).toEqual([
+      ['Emergency fund', 400, true],
+      ['Trip to Lisbon', 200, true],
+      ['New laptop', 200, false],
+    ]);
   });
 
   it('afford presets', () => {
@@ -77,6 +95,8 @@ describe('example world (mockups)', () => {
     expect(tight.verdict).toBe('tight');
     expect(tight.options[0]).toMatchObject({ title: 'Wait for the Dec 31 paycheck', best: true, action: 'remind', date: '2026-12-31' });
     expect(tight.cta.label).toBe('Remind me on Dec 31');
+    // Afford mockup: "Use the Lisbon fund · Trip fund drops to $640. Add $33 a month to stay on track for August."
+    expect(tight.options[2]).toMatchObject({ goalId: 'ex-goal-lisbon', body: 'Trip to Lisbon drops to $640. Add $33 a month to stay on track for August.' });
     const no = affordCheck(s, EXAMPLE_TODAY, 90000);
     expect(no.verdict).toBe('no');
     expect(no.body).toContain('$392 more');
@@ -88,8 +108,14 @@ describe('example world (mockups)', () => {
     const pay = latestPaycheck(s)!;
     expect(pay.date).toBe('2026-12-15');
     const r = paycheckReceipt(s, pay.id)!;
-    expect(r.lines.map((l) => l.amount / 100)).toEqual([955, 845, 480, 100]);
+    // Receipt mockup: $955 / $845 / $400 / $180 = $2,380
+    expect(r.lines.map((l) => l.amount / 100)).toEqual([955, 845, 400, 180]);
+    expect(r.lines[2].sub).toBe('Emergency fund $200 · Trip to Lisbon $100 · New laptop $100');
+    expect(r.lines[3].sub).toBe('Suggestion below');
     expect(r.lines.reduce((a, l) => a + l.amount, 0)).toBe(238000);
+    expect(r.suggestion!.text).toBe(
+      '$180 has no job yet. Send $17 of it to New laptop each paycheck and that goal is no longer short. The rest stays as a cushion.',
+    );
     expect(r.short).toBe(false);
     expect(r.suggestion).toMatchObject({ goalName: 'New laptop', amount: 1700, monthlyIncrease: 3400 });
     expect(r.suggestion!.cta).toBe('Send $17 to New laptop each payday');

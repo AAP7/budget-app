@@ -1,6 +1,8 @@
 // Example data matching the design mockups: Friday Dec 18, 2026.
-// monthSummary(exampleState, EXAMPLE_TODAY): safe to spend $508, everyday spent $1,182,
-// $2,996 of $3,600 spent (Hydro unpaid, due tomorrow).
+// monthSummary(exampleState, EXAMPLE_TODAY): safe to spend $508, everyday spent $1,182 (Fun $371),
+// $2,996 of $3,600 spent (Hydro unpaid, due tomorrow), $200 over pace, 8 to review.
+// Pay split $1,910 / $1,690 / $800 / $360 not planned. Dec 15 paycheck receipt: $955 / $845 /
+// $400 (Emergency fund $200 · Lisbon $100 · Laptop $100) / $180, suggestion: $17 to New laptop.
 import { formatHlc } from './hlc';
 import type { Store } from './store';
 import type { Account, Category, Goal, Op, Plan, Rule, Settings, Txn } from './types';
@@ -44,7 +46,8 @@ const goals: Goal[] = [
     target: $(9000),
     saved: $(4200),
     targetMonth: '2027-12',
-    monthly: $(400),
+    // $400 a month goes in: $240 of new savings + the $160 tire pay-back (done in April).
+    monthly: $(240),
     borrowed: { amount: $(640), monthly: $(160), reason: 'Car tires' },
   },
   { id: 'ex-goal-lisbon', name: 'Trip to Lisbon', target: $(2500), saved: $(900), targetMonth: '2027-08', monthly: $(200) },
@@ -110,7 +113,8 @@ const rows: Row[] = [
   ['2026-12-17', 'Loblaws', -86.4, 'ex-visa', 'ex-groceries', false],
   ['2026-12-17', 'Tim Hortons', -6.85, 'ex-visa', 'ex-eating', false],
   ['2026-12-17', 'Amazon.ca', -42.17, 'ex-visa', 'ex-shopping', false],
-  ['2026-12-17', 'E-transfer to M. Ali', -60, 'ex-chq', null, false],
+  // Guessed as Fun (Budget mockup: Fun $371 of $500); no history, so Review says it's a fresh guess.
+  ['2026-12-17', 'E-transfer to M. Ali', -60, 'ex-chq', 'ex-fun', false],
   ['2026-12-17', 'Netflix', -16.49, 'ex-visa', 'ex-subs', false],
   ['2026-12-17', 'Presto', -12, 'ex-chq', 'ex-transport', false],
   ['2026-12-17', 'Shoppers Drug Mart', -18.25, 'ex-visa', 'ex-health', false],

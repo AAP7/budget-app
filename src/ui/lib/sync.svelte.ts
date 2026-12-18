@@ -1,11 +1,20 @@
 // Sync service: owns the GitHub settings (sealed with the data key) and the engine's
 // SyncLocalState (persisted in IndexedDB), runs sync rounds and exposes status to the UI.
 import type { Store } from '../../core/store';
-import { encryptJSON, decryptJSON, type EncRecord } from '../../core/crypto';
+import { encryptJSON, decryptJSON, unwrapWithRecovery, type EncRecord } from '../../core/crypto';
 import { GitHubTransport, GitHubError, type AccessCheck } from '../../core/sync/github';
-import type { Transport } from '../../core/sync/transport';
+import { TransportConflict, type Transport } from '../../core/sync/transport';
 import { syncOnce, setupSync, joinSync, emptySyncState, SyncAlarm, SyncSetupError, type SyncLocalState } from '../../core/sync/engine';
 import { kvGet, kvSet, kvDel } from './kv';
+import { loadVault } from './vault';
+
+/** Run `fn` while holding a lock shared by every tab of this app (when the browser supports it),
+ *  so two open tabs never upload the same batch number at once. */
+function withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  if (!locks?.request) return fn();
+  return locks.request('budget-sync', fn) as Promise<T>;
+}
 
 export interface SyncConfig {
   owner: string;
@@ -78,6 +87,8 @@ export class SyncService {
   #interval: ReturnType<typeof setInterval> | undefined;
   #unsub: (() => void) | null = null;
   #running: Promise<void> | null = null;
+  /** GitHub asked us to slow down: no automatic rounds before this time (ms). */
+  #pausedUntil = 0;
 
   async attach(store: Store, key: CryptoKey) {
     this.detach();
@@ -142,11 +153,13 @@ export class SyncService {
   #scheduleSoon() {
     if (!this.configured || this.alarm) return;
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => void this.syncNow({ quiet: true }), AFTER_CHANGE_MS);
+    const wait = Math.max(AFTER_CHANGE_MS, this.#pausedUntil - Date.now());
+    this.#timer = setTimeout(() => void this.syncNow({ quiet: true }), wait);
   }
 
   async maybeAutoSync() {
     if (!this.configured || this.alarm || this.syncing) return;
+    if (Date.now() < this.#pausedUntil) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (this.lastSyncAt && Date.now() - this.lastSyncAt < 60_000) return;
     await this.syncNow({ quiet: true });
@@ -161,7 +174,7 @@ export class SyncService {
     this.syncing = true;
     this.#running = (async () => {
       try {
-        const res = await syncOnce({
+        const res = await withSyncLock(() => syncOnce({
           transport,
           key,
           deviceId: store.deviceId,
@@ -169,7 +182,7 @@ export class SyncService {
           localState: rec.local,
           getLocalOps: (since) => store.localOpsSince(since),
           applyRemote: (ops) => store.applyRemote(ops),
-        });
+        }));
         rec.local = res.localState;
         rec.lastSyncAt = Date.now();
         rec.devices = res.devices;
@@ -178,10 +191,17 @@ export class SyncService {
         this.#loadFromRec();
         this.error = null;
         this.alarm = null;
+        this.#pausedUntil = 0;
         ok = true;
       } catch (e) {
+        if (e instanceof GitHubError && e.code === 'rate_limited') {
+          this.#pausedUntil = e.resetAt ? Math.min(e.resetAt.getTime(), Date.now() + 3_600_000) : Date.now() + 10 * 60_000;
+        }
         if (e instanceof SyncAlarm) this.alarm = e.message;
-        else if (!(opts.quiet && e instanceof GitHubError && e.code === 'offline')) this.error = plainError(e);
+        else if (opts.quiet && (e instanceof TransportConflict || (e instanceof GitHubError && (e.code === 'offline' || e.code === 'conflict')))) {
+          // Offline, or another device/tab saved first: nothing lost, the next round picks it up.
+          if (!(e instanceof GitHubError && e.code === 'offline')) this.#scheduleSoon();
+        } else this.error = plainError(e);
       } finally {
         this.syncing = false;
       }
@@ -194,10 +214,17 @@ export class SyncService {
   /** First device: check access, put the keyring in the repo, save settings, first sync. */
   async setup(owner: string, repo: string, token: string, recoveryCode: string): Promise<void> {
     if (!this.#store || !this.#key) throw new Error('Unlock first.');
+    // The in-memory key cannot be read out (see toSessionKey), and the keyring needs it wrapped.
+    // Open a fresh copy with the code the person typed: this also proves the code is the one that
+    // belongs to this budget, so the repo is never locked with a code they don't have.
+    const vault = await loadVault();
+    let dek = this.#key;
+    if (vault) dek = await unwrapWithRecovery(vault.recovery, recoveryCode);
+    else if (!dek.extractable) throw new Error('Unlock first.');
     const transport = this.makeTransport({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
     const access = await transport.checkAccess();
     if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
-    await setupSync(transport, this.#key, recoveryCode);
+    await setupSync(transport, dek, recoveryCode);
     await this.saveConfig({ owner: owner.trim(), repo: repo.trim(), token: token.trim(), deviceName: this.deviceName || guessDeviceName() });
     await this.syncNow();
     if (this.error) throw new Error(this.error);
@@ -229,7 +256,9 @@ export class SyncService {
    *  Only offered after the person has read the warning. */
   async resetAfterAlarm() {
     if (!this.#rec) return;
-    this.#rec.local = { ...this.#rec.local, seen: {} };
+    // Forget our own upload history too: the next round re-reads our folder as it is now, adopts it,
+    // and re-uploads anything of ours that went missing (if the alarm was about this device).
+    this.#rec.local = { lastPushedSeq: 0, myFileSeq: 0, myLastHash: '', seen: {} };
     this.alarm = null;
     await this.#save();
   }

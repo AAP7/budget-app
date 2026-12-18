@@ -73,7 +73,7 @@
         <button type="button" class="back" aria-label="Next month" onclick={() => offset++}><Icon name="chevron" size={18} stroke="#14181D" /></button>
       {/if}
     </div>
-    <a href={href('/settings?section=categories')} class="btn sm">Edit</a>
+    <a href={href('/settings?section=categories')} class="btn sm edit" aria-label="Edit categories and budgets">Edit</a>
   </div>
 
   {#if current}
@@ -122,10 +122,16 @@
       <div class="cat">
         <div class="cat-top">
           <span class="cat-name">{c.name}</span>
-          <span class="num muted">
-            {dollars(c.spent)} of {dollars(c.budget)} ·
-            <b class:warn={c.warn}>{c.left < 0 ? `${dollars(-c.left)} over` : `${c.warn ? 'Only ' : ''}${dollars(c.left)} left`}</b>
-          </span>
+          {#if c.category === null}
+            <span class="num muted amt">{dollars(c.spent)} spent · <b class="warn">no category yet</b></span>
+          {:else if c.budget === 0}
+            <span class="num muted amt">{dollars(c.spent)} spent · <b class:warn={c.spent > 0}>no budget yet</b></span>
+          {:else}
+            <span class="num muted amt">
+              {dollars(c.spent)} of {dollars(c.budget)} ·
+              <b class:warn={c.warn}>{c.left < 0 ? `${dollars(-c.left)} over` : `${c.warn ? 'Only ' : ''}${dollars(c.left)} left`}</b>
+            </span>
+          {/if}
         </div>
         <div class="track" role="img" aria-label="{c.name}: {Math.round(c.pct * 100)}% used{current ? `, pace is ${Math.round(dayPace * 100)}%` : ''}">
           <div class="fill" class:amber={c.warn} style:width={width(c.pct)}></div>
@@ -159,7 +165,12 @@
 
 <style>
   .head { display: flex; justify-content: space-between; align-items: center; }
-  .topbar .back { margin-left: -12px; }
+  .topbar .back { margin-left: 0; }
+  @media (max-width: 359px) {
+    .topbar .back { margin-left: -12px; }
+    .legend { grid-template-columns: minmax(0, 1fr); }
+  }
+  .edit, .edit:hover { color: var(--ink); }
   .topbar .back:disabled { opacity: 0.3; }
   .week { padding: 14px 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .cell { display: flex; flex-direction: column; gap: 2px; }
@@ -172,18 +183,19 @@
   .legend span { display: flex; align-items: center; gap: 6px; }
   .legend b { margin-left: auto; }
   .legend i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
-  .s-bills { background: #59616a; }
-  .s-every { background: #14181d; }
+  .s-bills { background: var(--seg-bills); }
+  .s-every { background: var(--seg-every); }
   .s-save { background: var(--green); }
-  .s-free { background: #8e968c; }
+  .s-free { background: var(--seg-free); }
   .s-over { background: var(--amber); }
   .over { color: var(--amber-text); }
 
   .every { padding: 6px 14px 10px; }
   .every-head { display: flex; justify-content: space-between; align-items: center; min-height: 40px; gap: 8px; }
-  .cat { display: flex; flex-direction: column; gap: 6px; padding: 5px 0 7px; border-top: 1px solid var(--line2); }
-  .cat-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; gap: 8px; }
-  .cat-name { font-weight: 600; }
+  .cat { display: flex; flex-direction: column; gap: 6px; padding: 5px 0; border-top: 1px solid var(--line2); }
+  .cat-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; font-size: 14px; gap: 2px 8px; }
+  .cat-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .amt { white-space: nowrap; margin-left: auto; }
   .cat-top b { color: var(--ink); }
   .cat-top b.warn { color: var(--amber); }
   .empty { padding: 8px 0; }

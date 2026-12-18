@@ -36,7 +36,7 @@
 <style>
   .pad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   button {
-    height: 50px; border: 0; border-radius: 12px; background: #fff; font-size: 22px; font-weight: 500;
+    height: 50px; border: 0; border-radius: 12px; background: var(--card); font-size: 22px; font-weight: 500;
     display: flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
   }
   button:active { background: var(--line); }

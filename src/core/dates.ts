@@ -2,7 +2,6 @@
 // uses UTC arithmetic internally, so the device's time zone can never shift a date.
 import type { ISODate, YearMonth } from './types';
 
-const DAY_MS = 86_400_000;
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** True if `s` is a real calendar date in 'YYYY-MM-DD' form. */
@@ -28,18 +27,39 @@ export function iso(y: number, m: number, d: number): ISODate {
   return `${pad(y, 4)}-${pad(m)}-${pad(d)}`;
 }
 
+// Pure integer calendar arithmetic (proleptic Gregorian, H. Hinnant's days_from_civil).
+// No Date objects: Date.UTC maps years 0-99 to 1900-1999, which would shift such dates.
+/** Days since 1970-01-01. */
+function civilToDays(y: number, m: number, d: number): number {
+  y -= m <= 2 ? 1 : 0;
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
 function toDays(d: ISODate): number {
   const p = parts(d);
-  return Date.UTC(p.y, p.m - 1, p.d) / DAY_MS;
+  return civilToDays(p.y, p.m, p.d);
 }
 
 function fromDays(n: number): ISODate {
-  const dt = new Date(n * DAY_MS);
-  return iso(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  const z = n + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const m = mp < 10 ? mp + 3 : mp - 9;
+  return iso(yoe + era * 400 + (m <= 2 ? 1 : 0), m, d);
 }
 
+const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+
 function daysInMonthOf(y: number, m: number): number {
-  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return m === 2 ? (isLeap(y) ? 29 : 28) : [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
 }
 
 /** Days in the calendar month of `d`. */
@@ -102,7 +122,8 @@ export function daysInclusive(a: ISODate, b: ISODate): number {
 
 /** Start of the week containing d. weekStart: 0 = Sunday, 1 = Monday, … */
 export function weekStartOf(d: ISODate, weekStart = 1): ISODate {
-  const back = (weekday(d) - weekStart + 7) % 7;
+  const ws = ((Math.trunc(weekStart) % 7) + 7) % 7 || 0; // 7 → Sunday, NaN → Sunday
+  const back = (weekday(d) - ws + 7) % 7;
   return addDays(d, -back);
 }
 

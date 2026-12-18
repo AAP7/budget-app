@@ -34,6 +34,8 @@ function nf(locale: string, currency: string, digits: number): Intl.NumberFormat
  */
 export function formatMoney(cents: Cents, opts: MoneyOptions = {}): string {
   const { currency = 'CAD', locale = 'en-CA', cents: c = 'auto', sign = 'auto' } = opts;
+  // A broken number must never reach the screen as "$NaN" or look like a real $0.
+  if (!Number.isFinite(cents)) return '—';
   const abs = Math.abs(Math.round(cents));
   const digits = c === 'always' ? 2 : c === 'never' ? 0 : abs % 100 === 0 ? 0 : 2;
   const value = digits === 0 ? Math.round(abs / 100) : abs / 100;
@@ -74,13 +76,17 @@ const dfCache = new Map<string, Intl.DateTimeFormat>();
 export function formatDate(d: ISODate | YearMonth, style: DateStyle = 'short', locale = 'en-CA'): string {
   const full = d.length === 7 ? `${d}-01` : d;
   const [y, m, day] = full.split('-').map(Number);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(full) || m < 1 || m > 12 || day < 1 || day > 31) return d;
+  // setUTCFullYear: Date.UTC would turn years 0-99 into 1900-1999.
+  const dt = new Date(Date.UTC(2000, m - 1, day));
+  dt.setUTCFullYear(y, m - 1, day);
   const k = `${locale}|${style}`;
   let f = dfCache.get(k);
   if (!f) {
     f = new Intl.DateTimeFormat(locale, { ...DATE_OPTS[style], timeZone: 'UTC' });
     dfCache.set(k, f);
   }
-  return f.format(new Date(Date.UTC(y, m - 1, day)));
+  return f.format(dt);
 }
 
 /** "2 min ago", "3 h ago", "just now" — for sync times. `now` and `then` in ms. */

@@ -6,7 +6,7 @@
   import { toast } from '../toast.svelte';
   import { syncService, plainError } from '../lib/sync.svelte';
   import { downloadBackup, lastBackupAt } from '../lib/backup';
-  import { markRecoveryChecked, setNewPin } from '../lib/vault';
+  import { markRecoveryChecked, setNewPin, unlockWithPin, MAX_PIN_TRIES } from '../lib/vault';
   import { APP_VERSION } from '../lib/version';
   import { date } from '../lib/fmt';
   import { formatAgo, plural } from '../../core/format';
@@ -172,19 +172,51 @@
   }
 
   // ---- change PIN
-  let changingPin = $state<'off' | 'new' | 'again'>('off');
+  let changingPin = $state<'off' | 'current' | 'new' | 'again'>('off');
+  let pinBusy = $state(false);
+  // The in-memory key cannot be re-wrapped (see toSessionKey). Checking the current PIN gives a
+  // fresh copy that can, and stops someone who picks up the unlocked phone from changing the PIN.
+  let rewrapKey: CryptoKey | null = null;
   let pin = $state('');
   let firstPin = $state('');
   let pinError = $state('');
+  function cancelPin() {
+    changingPin = 'off'; pin = ''; firstPin = ''; pinError = ''; rewrapKey = null;
+  }
   async function onPin(p: string) {
+    if (changingPin === 'current') {
+      pinBusy = true;
+      try {
+        rewrapKey = (await unlockWithPin(p)).key;
+        pin = ''; pinError = ''; changingPin = 'new';
+      } catch {
+        pin = '';
+        await app.refreshVault();
+        const left = MAX_PIN_TRIES - (app.vault?.failed ?? MAX_PIN_TRIES);
+        pinError = left > 0
+          ? `That PIN is not right. ${left} ${left === 1 ? 'try' : 'tries'} left before the Recovery Kit is needed.`
+          : 'Too many wrong PINs. You will need your Recovery Kit next time the app locks.';
+        if (left <= 0) app.lock();
+      } finally {
+        pinBusy = false;
+      }
+      return;
+    }
     if (changingPin === 'new') { firstPin = p; pin = ''; changingPin = 'again'; return; }
     if (p !== firstPin) { pinError = "Those PINs don't match. Try again."; pin = ''; changingPin = 'new'; return; }
-    await setNewPin(app.key!, p);
-    await app.refreshVault();
-    changingPin = 'off';
-    pin = '';
-    pinError = '';
-    toast.show('PIN changed.');
+    if (!rewrapKey) { cancelPin(); return; }
+    pinBusy = true;
+    try {
+      await setNewPin(rewrapKey, p);
+      await app.refreshVault();
+      cancelPin();
+      toast.show('PIN changed.');
+    } catch (err) {
+      pinError = plainError(err);
+      pin = '';
+    } finally {
+      pinBusy = false;
+    }
   }
 </script>
 
@@ -273,7 +305,7 @@
       <ol class="small steps">
         <li>On GitHub, make a new <b>private</b> repository (empty is fine). Any name, like <i>budget-data</i>.</li>
         <li>Open <a href={NEW_TOKEN_URL} target="_blank" rel="noopener noreferrer">GitHub's new token page</a>. Under <b>Repository access</b> choose <b>Only select repositories</b> and pick that repo.</li>
-        <li>Under <b>Permissions → Repository permissions</b>, set <b>Contents</b> to <b>Read and write</b>. Nothing else is needed.</li>
+        <li>Under <b>Permissions</b>, press <b>Add permissions</b>, pick <b>Contents</b> and set it to <b>Read and write</b>. Nothing else is needed.</li>
         <li>Pick an expiry (a year is fine), create the token and paste it below. It stays on this device, locked with your data key.</li>
       </ol>
       <div class="form-grid">
@@ -296,13 +328,13 @@
   <h2 class="section-label">This device</h2>
   <section class="card list">
     {#if changingPin === 'off'}
-      <button type="button" class="row as-btn" onclick={() => { changingPin = 'new'; pin = ''; pinError = ''; }}><span class="grow">Change PIN</span><Icon name="chevron" size={16} stroke="#59616A" /></button>
+      <button type="button" class="row as-btn" onclick={() => { changingPin = 'current'; pin = ''; pinError = ''; }}><span class="grow">Change PIN</span><Icon name="chevron" size={16} stroke="#59616A" /></button>
     {:else}
       <div class="pin-box">
-        <p class="small">{changingPin === 'new' ? 'New PIN (6 or more digits)' : 'Type the new PIN again'}</p>
+        <p class="small">{changingPin === 'current' ? 'Your current PIN' : changingPin === 'new' ? 'New PIN (6 or more digits)' : 'Type the new PIN again'}</p>
         <p class="error" role="alert">{pinError}</p>
-        {#key changingPin}<PinPad bind:value={pin} onsubmit={onPin} label="New PIN" />{/key}
-        <button type="button" class="btn ghost" onclick={() => (changingPin = 'off')}>Cancel</button>
+        {#key changingPin}<PinPad bind:value={pin} disabled={pinBusy} onsubmit={onPin} label={changingPin === 'current' ? 'Current PIN' : 'New PIN'} />{/key}
+        <button type="button" class="btn ghost" onclick={cancelPin}>Cancel</button>
       </div>
     {/if}
     <button type="button" class="row as-btn" onclick={() => app.lock()}><span class="grow">Lock now</span><Icon name="lock" size={16} stroke="#59616A" /></button>
@@ -310,7 +342,7 @@
 </div>
 
 <style>
-  .banner { background: var(--ink); color: #fff; border-radius: 16px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; font-size: 13px; line-height: 1.45; }
+  .banner { background: var(--ink); color: var(--bg, #fff); border-radius: 16px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; font-size: 13px; line-height: 1.45; }
   .alarm { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
   .dev { min-height: 52px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }

@@ -46,12 +46,12 @@ describe('materialize', () => {
 
   it('field-level last writer wins, ties by device', () => {
     const ops: Op[] = [
-      { hlc: formatHlc(1, 0), device: 'a', entity: 'goals', id: 'g', value: { name: 'Trip', saved: 100, target: 500 } },
+      { hlc: formatHlc(1, 0), device: 'a', entity: 'goals', id: 'g', value: { name: 'Trip', saved: 100, target: 500, targetMonth: '2027-08' } },
       { hlc: formatHlc(2, 0), device: 'a', entity: 'goals', id: 'g', value: { saved: 200 } },
       { hlc: formatHlc(2, 0), device: 'b', entity: 'goals', id: 'g', value: { saved: 300 } },
       { hlc: formatHlc(1, 5), device: 'b', entity: 'goals', id: 'g', value: { name: 'Lisbon' } },
     ];
-    expect(materialize(ops).goals.g).toEqual({ id: 'g', name: 'Lisbon', saved: 300, target: 500 });
+    expect(materialize(ops).goals.g).toEqual({ id: 'g', name: 'Lisbon', saved: 300, target: 500, targetMonth: '2027-08', monthly: 0 });
   });
 
   it('deletes drop rows; later undelete brings them back', () => {
@@ -67,9 +67,9 @@ describe('materialize', () => {
   it('plan/settings merge onto defaults; null clears a field; txn categoryId stays null', () => {
     const s = materialize([
       { hlc: formatHlc(1, 0), device: 'a', entity: 'plan', id: 'singleton', value: { monthlyPay: 100 } },
-      { hlc: formatHlc(1, 0), device: 'a', entity: 'goals', id: 'g', value: { name: 'x', borrowed: { amount: 1, monthly: 1, reason: '' } } },
+      { hlc: formatHlc(1, 0), device: 'a', entity: 'goals', id: 'g', value: { name: 'x', targetMonth: '2027-01', borrowed: { amount: 1, monthly: 1, reason: '' } } },
       { hlc: formatHlc(2, 0), device: 'a', entity: 'goals', id: 'g', value: { borrowed: null } },
-      { hlc: formatHlc(1, 0), device: 'a', entity: 'txns', id: 't', value: { amount: -5, categoryId: null } },
+      { hlc: formatHlc(1, 0), device: 'a', entity: 'txns', id: 't', value: { amount: -5, date: '2026-12-01', categoryId: null } },
     ]);
     expect(s.plan).toEqual({ monthlyPay: 100, payDays: [15, 31] });
     expect(s.settings.locale).toBe('en-CA');
@@ -81,7 +81,7 @@ describe('materialize', () => {
     const s = materialize([
       { hlc: 'nope', device: 'a', entity: 'goals', id: 'g', value: { name: 'x' } },
       { hlc: formatHlc(1, 0), device: 'a', entity: 'hax' as never, id: 'g', value: {} },
-      JSON.parse(`{"hlc":"${formatHlc(1, 0)}","device":"a","entity":"goals","id":"h","value":{"__proto__":{"polluted":1},"name":"ok"}}`),
+      JSON.parse(`{"hlc":"${formatHlc(1, 0)}","device":"a","entity":"goals","id":"h","value":{"__proto__":{"polluted":1},"name":"ok","targetMonth":"2027-01"}}`),
     ]);
     expect(Object.keys(s.goals)).toEqual(['h']);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -172,7 +172,7 @@ describe('store', () => {
   it('sync hooks: localOpsSince, applyRemote idempotent, local edits sort after remote', async () => {
     const a = await openStore({ dbName: name(), deviceId: 'dev-a', now: () => 1000 });
     const b = await openStore({ dbName: name(), deviceId: 'dev-b', now: () => 10 });
-    await a.put('goals', { id: 'g', name: 'A', saved: 1 });
+    await a.put('goals', { id: 'g', name: 'A', saved: 1, targetMonth: '2027-01' });
     const first = await a.localOpsSince(0);
     expect(first.ops).toHaveLength(1);
     await b.applyRemote(first.ops);

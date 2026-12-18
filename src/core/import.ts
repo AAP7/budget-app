@@ -2,7 +2,7 @@
 import { diffDays, isISODate, iso } from './dates';
 import { fitImportKey, randomId, rowImportKey } from './ids';
 import { guessCategory, normalizePayee } from './rules';
-import type { Cents, ID, ISODate, State, Txn } from './types';
+import type { Cents, CsvColumnMapping, ID, ISODate, State, Txn } from './types';
 import type { Store } from './store';
 
 // ------------------------------------------------------------------ CSV
@@ -67,22 +67,7 @@ function countOutsideQuotes(line: string, d: string): number {
 }
 
 /** Column indices for a CSV. -1 / undefined = not present. Either `amount` or `debit`+`credit`. */
-export interface CsvMapping {
-  date: number;
-  payee: number;
-  amount?: number;
-  debit?: number;
-  credit?: number;
-  account?: number;
-  /** Extra text column appended to the payee when the payee column is empty. */
-  memo?: number;
-  /** First row is a header row. */
-  hasHeader: boolean;
-  /** Date order; detected from values when omitted. */
-  dateFormat?: DateFormat;
-  /** Flip signs (some cards export purchases as positive). */
-  negate?: boolean;
-}
+export type CsvMapping = CsvColumnMapping;
 
 const HEADER_HINTS: Record<'date' | 'payee' | 'amount' | 'debit' | 'credit' | 'account' | 'memo', RegExp> = {
   date: /^(transaction |trans\.? |posted |posting )?date|^date/i,
@@ -129,9 +114,86 @@ export function guessMapping(headers: string[]): CsvMapping {
   return m;
 }
 
-/** Key for remembering a mapping per bank file layout. */
+/** Key for remembering a mapping per bank file layout (header names). */
 export function headerSignature(headers: string[]): string {
   return headers.map((h) => h.trim().toLowerCase()).join('|');
+}
+
+/**
+ * Key for remembering a mapping per bank file layout. Files with a header row are keyed by
+ * their column names; headerless files (first row holds a date or an amount) by the shape of
+ * that row (column count and which columns hold dates, amounts or text), since it is data
+ * that changes from file to file.
+ */
+export function csvSignature(table: string[][]): string {
+  const first = table[0] ?? [];
+  const kind = (c: string) =>
+    !c.trim() ? '_' : parseDateValue(c, 'mdy') || parseDateValue(c, 'dmy') ? 'd' : parseAmount(c) !== null && !/[a-z]/i.test(c) ? 'n' : 't';
+  const kinds = first.map(kind);
+  // A row with a date or an amount in it is data, not column names.
+  if (!kinds.some((k) => k === 'd' || k === 'n')) return headerSignature(first);
+  return `headerless:${first.length}:${kinds.join('')}`;
+}
+
+/** True if every column the mapping uses exists in a table `width` columns wide. */
+export function mappingFits(m: unknown, width: number): m is CsvMapping {
+  if (!m || typeof m !== 'object') return false;
+  const x = m as Record<string, unknown>;
+  const col = (v: unknown, required: boolean) =>
+    v === undefined || v === null ? !required : Number.isInteger(v) && (v as number) >= -1 && (v as number) < width && (!required || (v as number) >= 0);
+  if (typeof x.hasHeader !== 'boolean' || !col(x.date, true) || !col(x.payee, false)) return false;
+  if (!col(x.account, false) || !col(x.memo, false)) return false;
+  if (x.dateFormat !== undefined && !['ymd', 'mdy', 'dmy'].includes(x.dateFormat as string)) return false;
+  if (x.negate !== undefined && typeof x.negate !== 'boolean') return false;
+  const single = col(x.amount, true);
+  const split = col(x.debit, true) && col(x.credit, true);
+  return single || split;
+}
+
+/** The mapping the person confirmed for this file layout before, if it still fits the file. */
+export function savedMapping(s: State, table: string[][]): CsvMapping | null {
+  const m = s.settings.csvMappings?.[csvSignature(table)];
+  const width = Math.max(0, ...table.slice(0, 50).map((r) => r.length));
+  return mappingFits(m, width) ? { ...m } : null;
+}
+
+/** Saved mapping if there is one, else a guess from the first row. `saved` says which. */
+export function mappingFor(s: State, table: string[][]): { mapping: CsvMapping; saved: boolean } {
+  const saved = savedMapping(s, table);
+  return saved ? { mapping: saved, saved: true } : { mapping: guessMapping(table[0] ?? []), saved: false };
+}
+
+/** Only the known fields, so nothing odd from the UI ends up in synced settings. */
+function cleanMapping(m: CsvMapping): CsvMapping {
+  const out: CsvMapping = { date: m.date, payee: m.payee, hasHeader: !!m.hasHeader };
+  for (const k of ['amount', 'debit', 'credit', 'account', 'memo'] as const) {
+    if (typeof m[k] === 'number' && m[k]! >= 0) out[k] = m[k];
+  }
+  if (out.amount !== undefined) {
+    delete out.debit;
+    delete out.credit;
+  }
+  if (m.dateFormat) out.dateFormat = m.dateFormat;
+  if (m.negate) out.negate = true;
+  return out;
+}
+
+/**
+ * Remember the mapping the person confirmed for this file layout (synced via settings).
+ * Does nothing if it's unchanged. Keeps at most 30 layouts.
+ */
+export async function rememberMapping(store: Store, table: string[][], mapping: CsvMapping): Promise<void> {
+  const width = Math.max(0, ...table.slice(0, 50).map((r) => r.length));
+  const clean = cleanMapping(mapping);
+  if (!mappingFits(clean, width)) return;
+  const sig = csvSignature(table);
+  const all = { ...(store.state().settings.csvMappings ?? {}) };
+  if (JSON.stringify(all[sig]) === JSON.stringify(clean)) return;
+  delete all[sig];
+  all[sig] = clean; // most recent last
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 30))) delete all[k];
+  await store.setSettings({ csvMappings: all });
 }
 
 // ------------------------------------------------------------------ values
@@ -327,6 +389,26 @@ export function parseOFX(text: string): ImportRow[] {
 // ------------------------------------------------------------------ to txns and dedupe
 
 /**
+ * Payee text that goes into import keys. FROZEN: changing it would change every key, and
+ * re-importing an old file would then duplicate everything. (rules.ts `normalizePayee` is
+ * free to improve; it is used for matching only.)
+ */
+export function keyPayee(payee: string): string {
+  const words = payee
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[0-9#*]/g, ' ')
+    .replace(/[^a-z\s&'-]/g, ' ')
+    .replace(/['-]/g, '')
+    .split(/\s+/)
+    .filter(Boolean);
+  while (words.length > 1 && KEY_SUFFIXES.has(words[words.length - 1])) words.pop();
+  return words.join(' ');
+}
+const KEY_SUFFIXES = new Set(['inc', 'ltd', 'ca', 'com', 'co', 'corp', 'llc']);
+
+/**
  * Turn rows into unreviewed Txns with deterministic import keys:
  * OFX rows with a FITID → sha256(account|FITID); others → sha256(account|date|amount|payee|k),
  * where k counts identical (date, amount, payee) rows earlier in the same file — so two real
@@ -337,7 +419,7 @@ export async function toTxns(rows: ImportRow[], accountId: ID): Promise<Txn[]> {
   const seen = new Map<string, number>();
   return Promise.all(
     rows.map(async (r) => {
-      const norm = normalizePayee(r.payee);
+      const norm = keyPayee(r.payee);
       let importKey: string;
       if (r.fitId) importKey = await fitImportKey(accountId, r.fitId);
       else {
@@ -374,7 +456,7 @@ export interface ImportMatch {
 export interface ImportPlan {
   /** New txns to add, with a guessed category. */
   fresh: Txn[];
-  /** Already imported before (same importKey) or repeated in this file. */
+  /** Already imported before (same importKey, including ones you deleted since) or repeated in this file. */
   duplicates: Txn[];
   /** Matched to manual entries; save `merged`. */
   matched: ImportMatch[];
@@ -396,11 +478,13 @@ function similarPayee(a: string, b: string): boolean {
  * at most once, closest date first.
  */
 export function planImport(s: State, txns: Txn[]): ImportPlan {
-  const known = new Set<string>();
+  // Keys of txns the person deleted count as known: re-importing never brings them back.
+  const known = new Set<string>(Object.keys(s.deletedImportKeys ?? {}));
   const manual: Txn[] = [];
   for (const t of Object.values(s.txns)) {
+    if (t.deleted) continue;
     if (t.importKey) known.add(t.importKey);
-    else if (!t.deleted) manual.push(t);
+    else manual.push(t);
   }
   const used = new Set<ID>();
   const plan: ImportPlan = { fresh: [], duplicates: [], matched: [] };

@@ -8,8 +8,20 @@ export interface Transport {
   list(prefix: string): Promise<{ path: string; sha: string }[]>;
   /** File bytes, or null if there is no such file. */
   get(path: string): Promise<Uint8Array | null>;
-  /** Write (create or replace) several files as one atomic change. */
+  /** Create several new files as one atomic change. Files are never replaced: if any of the
+   *  paths already exists (e.g. another tab or device got there first), nothing is written and a
+   *  TransportConflict is thrown. Sync files are append-only, so this keeps a race from silently
+   *  overwriting a batch. */
   putMany(files: { path: string; bytes: Uint8Array }[], message: string): Promise<void>;
+}
+
+/** putMany refused because a path already exists. Safe to retry after the next pull. */
+export class TransportConflict extends Error {
+  readonly code = 'conflict';
+  constructor(message = 'Another device or tab saved at the same moment. Try syncing again.') {
+    super(message);
+    this.name = 'TransportConflict';
+  }
 }
 
 /** In-memory Transport for tests, with helpers to simulate an attacker or a broken server. */
@@ -45,6 +57,7 @@ export class FakeTransport implements Transport {
 
   async putMany(files: { path: string; bytes: Uint8Array }[], _message: string): Promise<void> {
     this.check();
+    if (files.some((f) => this.files.has(f.path))) throw new TransportConflict();
     for (const f of files) this.files.set(f.path, f.bytes.slice());
     this.commits++;
   }

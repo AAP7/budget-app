@@ -4,11 +4,10 @@
   import { go } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, date } from '../lib/fmt';
-  import { kvGet, kvSet } from '../lib/kv';
   import { setImportInfo } from '../lib/importInfo';
   import { accountBalances } from '../../core/money';
   import {
-    parseCSV, guessMapping, headerSignature, csvToRows, parseOFX, toTxns, planImport, commitImport,
+    parseCSV, mappingFor, rememberMapping, csvToRows, parseOFX, toTxns, planImport, commitImport,
     type CsvMapping, type ImportRow, type ImportPlan, type DateFormat,
   } from '../../core/import';
 
@@ -22,6 +21,8 @@
   let kind = $state<'csv' | 'ofx' | null>(null);
   let table = $state.raw<string[][]>([]);
   let mapping = $state<CsvMapping | null>(null);
+  /** The columns came from the mapping saved for this bank's file layout. */
+  let usingSaved = $state(false);
   let ofxRows = $state.raw<ImportRow[]>([]);
   let error = $state('');
   let plan = $state.raw<ImportPlan | null>(null);
@@ -51,8 +52,9 @@
         const t = parseCSV(text).filter((r) => r.some((c) => c.trim() !== ''));
         if (t.length < 1) { error = 'That file looks empty.'; return; }
         table = t;
-        const saved = (await kvGet<Record<string, CsvMapping>>('csvMappings'))?.[headerSignature(t[0])];
-        mapping = saved ?? guessMapping(t[0]);
+        const found = mappingFor(app.state, t);
+        mapping = found.mapping;
+        usingSaved = found.saved;
         kind = 'csv';
       }
     } catch (err) {
@@ -64,10 +66,12 @@
     if (!mapping) return;
     mapping = { ...mapping, [field]: v === '' ? undefined : Number(v) };
     plan = null;
+    usingSaved = false;
   }
   function setAmountMode(mode: 'single' | 'split') {
     if (!mapping) return;
     plan = null;
+    usingSaved = false;
     if (mode === 'single') mapping = { ...mapping, amount: mapping.amount ?? mapping.debit ?? 0, debit: undefined, credit: undefined };
     else mapping = { ...mapping, amount: undefined, debit: mapping.debit ?? mapping.amount ?? 0, credit: mapping.credit ?? 0 };
   }
@@ -93,9 +97,9 @@
     try {
       const res = await commitImport(store(), plan);
       if (kind === 'csv' && mapping) {
-        const all = (await kvGet<Record<string, CsvMapping>>('csvMappings')) ?? {};
-        all[headerSignature(headers)] = $state.snapshot(mapping) as CsvMapping;
-        await kvSet('csvMappings', all);
+        // Remember the columns the person confirmed, for the next file from this bank.
+        // Never let a failure here undo a successful import.
+        await rememberMapping(store(), table, $state.snapshot(mapping) as CsvMapping).catch(() => {});
       }
       const newest = rows.reduce((d, r) => (r.date > d ? r.date : d), '');
       await setImportInfo({ date: newest || app.today, added: res.added, duplicates: plan.duplicates.length, matched: res.merged });
@@ -128,6 +132,7 @@
   {#if kind === 'csv' && mapping}
     <section class="card stack" aria-label="Columns">
       <h2 class="h2">Which column is which?</h2>
+      {#if usingSaved}<p class="xs muted">Using the columns you picked last time for this kind of file.</p>{/if}
       <label class="check"><input type="checkbox" checked={mapping.hasHeader} onchange={(e) => { mapping = { ...mapping!, hasHeader: e.currentTarget.checked }; plan = null; }} /> First row is column names</label>
       <div class="form-grid">
         <label class="field"><span>Date</span>

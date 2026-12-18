@@ -6,11 +6,11 @@ describe('normalizePayee', () => {
   it.each([
     ['TIM HORTONS #1234', 'tim hortons'],
     ['Amazon.ca', 'amazon'],
-    ['AMAZON.COM*AB12', 'amazon com ab'],
+    ['AMAZON.COM*AB12', 'amazon'],
     ['Shoppers Drug Mart 0822', 'shoppers drug mart'],
     ['Acme Widgets Inc.', 'acme widgets'],
     ['  Café   Olé  ', 'cafe ole'],
-    ['SQ *BLUE BOTTLE', 'sq blue bottle'],
+    ['SQ *BLUE BOTTLE', 'blue bottle'],
     ['1234', ''],
   ])('%s → %s', (raw, out) => expect(normalizePayee(raw)).toBe(out));
 });

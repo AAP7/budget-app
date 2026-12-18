@@ -62,7 +62,105 @@ export function emptyState(): State {
     rules: {},
     plan: { ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] },
     settings: { ...DEFAULT_SETTINGS },
+    deletedImportKeys: {},
   };
+}
+
+// ------------------------------------------------------------------ field schema
+// Ops come from other devices and backup files, so every known field is type-checked when it
+// is merged. A wrongly typed value is ignored (the previous valid value stays), which keeps
+// materialize pure and order-independent. Unknown fields pass through untouched so a newer
+// app version's fields survive a round trip through an older one. `null` always means "clear".
+
+type Check = (v: unknown) => boolean;
+const str: Check = (v) => typeof v === 'string';
+const bool: Check = (v) => typeof v === 'boolean';
+const num: Check = (v) => typeof v === 'number' && Number.isFinite(v);
+const int: Check = (v) => Number.isSafeInteger(v);
+const oneOf =
+  (...xs: string[]): Check =>
+  (v) =>
+    typeof v === 'string' && xs.includes(v);
+const isoDate: Check = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const yearMonth: Check = (v) => typeof v === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const dayOfMonth: Check = (v) => int(v) && (v as number) >= 1 && (v as number) <= 31;
+
+const FIELDS: Record<Entity, Record<string, Check>> = {
+  accounts: {
+    name: str,
+    kind: oneOf('chequing', 'savings', 'credit', 'cash'),
+    openingBalance: num,
+    balanceDate: isoDate,
+    last4: str,
+    archived: bool,
+  },
+  categories: {
+    name: str,
+    group: oneOf('bills', 'everyday', 'income', 'savings', 'transfer'),
+    monthlyBudget: num,
+    dueDay: dayOfMonth,
+    archived: bool,
+    mergedInto: str,
+    startMonth: yearMonth,
+    endMonth: yearMonth,
+  },
+  txns: {
+    date: isoDate,
+    amount: num,
+    payee: str,
+    accountId: str,
+    categoryId: str,
+    reviewed: bool,
+    oneOff: bool,
+    note: str,
+    importKey: str,
+    splits: (v) => Array.isArray(v) && v.every((x) => plainObject(x) && str(x.categoryId) && num(x.amount)),
+  },
+  goals: {
+    name: str,
+    target: num,
+    saved: num,
+    targetMonth: yearMonth,
+    monthly: num,
+    borrowed: (v) => plainObject(v) && num(v.amount) && num(v.monthly) && str(v.reason),
+    archived: bool,
+  },
+  rules: { match: str, categoryId: str },
+  plan: { monthlyPay: num, payDays: (v) => Array.isArray(v) && v.every(dayOfMonth) },
+  settings: {
+    currency: str,
+    locale: str,
+    weekStart: (v) => int(v) && (v as number) >= 0 && (v as number) <= 7,
+    onboarded: bool,
+    csvMappings: (v) => plainObject(v) && Object.values(v).every(plainObject),
+  },
+};
+
+/** Fields a row needs before it is shown (until they arrive, e.g. mid-sync, the row is hidden). */
+const REQUIRED: Partial<Record<Entity, string[]>> = {
+  accounts: ['name'],
+  categories: ['name', 'group'],
+  txns: ['date', 'amount'],
+  goals: ['name', 'targetMonth'],
+  rules: ['match', 'categoryId'],
+};
+
+/** Filled in when missing so selectors never meet undefined numbers. */
+const DEFAULTS: Partial<Record<Entity, Record<string, unknown>>> = {
+  accounts: { kind: 'chequing', openingBalance: 0 },
+  categories: { monthlyBudget: 0 },
+  txns: { payee: '', accountId: '', reviewed: false },
+  goals: { target: 0, saved: 0, monthly: 0 },
+};
+
+/** True if `value` may be stored in `field` of `entity` (null = clear, always allowed). */
+export function validField(entity: Entity, field: string, value: unknown): boolean {
+  if (BAD_KEYS.has(field)) return false;
+  if (value === null) return true;
+  if (field === 'deleted') return typeof value === 'boolean';
+  const check = FIELDS[entity][field];
+  return check ? check(value) : true;
 }
 
 /** Structural check for ops from untrusted places (sync, backup files). */
@@ -83,7 +181,21 @@ export function isValidOp(op: unknown): op is Op {
   );
 }
 
-export const opKey = (op: Op) => `${op.hlc}|${op.device}|${op.entity}|${op.id}`;
+/** Canonical JSON (sorted object keys), so equal values always give equal strings. */
+export function canonicalJSON(v: unknown): string {
+  return JSON.stringify(v, (_k, x) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : x,
+  );
+}
+
+/**
+ * Identity of an op for de-duplication. Includes the value: two different ops that claim the
+ * same (hlc, device, entity, id) — only possible with corrupt or hostile input — are both kept
+ * and resolved by `beats`, so the result never depends on which one arrived first.
+ */
+export const opKey = (op: Op) => `${op.hlc}|${op.device}|${op.entity}|${op.id}|${canonicalJSON(op.value)}`;
 
 interface Winner {
   hlc: string;
@@ -95,12 +207,14 @@ interface Winner {
 function beats(a: Winner, b: Winner): boolean {
   if (a.hlc !== b.hlc) return a.hlc > b.hlc;
   if (a.device !== b.device) return a.device > b.device;
-  return JSON.stringify(a.value) > JSON.stringify(b.value);
+  return canonicalJSON(a.value) > canonicalJSON(b.value);
 }
 
 /** Holds the winning value of every field; turns them into rows. */
 class Merger {
   private rows = new Map<string, Map<string, Winner>>();
+  /** txn id → the importKey it is listed under in State.deletedImportKeys. */
+  readonly tombstones = new Map<ID, string>();
 
   /** Returns true if any field changed. */
   apply(op: Op): boolean {
@@ -109,8 +223,9 @@ class Merger {
     if (!fields) this.rows.set(rk, (fields = new Map()));
     let changed = false;
     for (const [f, raw] of Object.entries(op.value)) {
-      if (BAD_KEYS.has(f)) continue;
-      const w: Winner = { hlc: op.hlc, device: op.device, value: raw === undefined ? null : raw };
+      const value = raw === undefined ? null : raw;
+      if (!validField(op.entity, f, value)) continue;
+      const w: Winner = { hlc: op.hlc, device: op.device, value };
       const cur = fields.get(f);
       if (!cur || beats(w, cur)) {
         fields.set(f, w);
@@ -120,20 +235,53 @@ class Merger {
     return changed;
   }
 
-  /** Row object, or null when deleted / unknown. Null-valued fields are omitted (cleared). */
+  /** The winning value of one field (undefined when never set or cleared). */
+  field(entity: Entity, id: ID, f: string): unknown {
+    const v = this.rows.get(`${entity}\u0000${id}`)?.get(f)?.value;
+    return v === null ? undefined : v;
+  }
+
+  /**
+   * Row object, or null when deleted, unknown or still missing a required field.
+   * Null-valued fields are omitted (cleared).
+   */
   row(entity: Entity, id: ID): Record<string, unknown> | null {
     const fields = this.rows.get(`${entity}\u0000${id}`);
-    if (!fields) return null;
+    if (!fields || !fields.size) return null;
     const out: Record<string, unknown> = entity === 'plan' || entity === 'settings' ? {} : { id };
     for (const [f, w] of fields) if (w.value !== null) out[f] = w.value;
     if (out.deleted === true) return null;
     delete out.deleted;
+    if (REQUIRED[entity]?.some((f) => out[f] === undefined)) return null;
+    for (const [f, v] of Object.entries(DEFAULTS[entity] ?? {})) if (out[f] === undefined) out[f] = v;
     if (entity === 'txns') out.categoryId = (out.categoryId as ID | undefined) ?? null;
     return out;
   }
 }
 
+/**
+ * Keep `s.deletedImportKeys` in step with txn `id`: a deleted txn that came from a bank file
+ * keeps its importKey here, so re-importing the file never brings it back.
+ */
+function trackDeletedImport(m: Merger, s: State, id: ID): void {
+  const keys = s.deletedImportKeys!;
+  const old = m.tombstones.get(id);
+  if (old !== undefined && keys[old]) {
+    const rest = keys[old].filter((x) => x !== id);
+    if (rest.length) keys[old] = rest;
+    else delete keys[old];
+  }
+  m.tombstones.delete(id);
+  const key = m.field('txns', id, 'importKey');
+  if (m.field('txns', id, 'deleted') === true && typeof key === 'string' && key) {
+    // Sorted, so the result never depends on the order rows were rebuilt in.
+    keys[key] = [...(keys[key] ?? []).filter((x) => x !== id), id].sort();
+    m.tombstones.set(id, key);
+  }
+}
+
 function buildRow(m: Merger, s: State, entity: Entity, id: ID): void {
+  if (entity === 'txns') trackDeletedImport(m, s, id);
   if (entity === 'plan') {
     s.plan = { ...DEFAULT_PLAN, ...(m.row('plan', SINGLETON) ?? {}) } as Plan;
   } else if (entity === 'settings') {
@@ -209,6 +357,7 @@ export async function openStore(opts: OpenStoreOptions = {}): Promise<Store> {
       if ((ROW_ENTITIES as readonly Entity[]).includes(entity)) {
         (next as unknown as Record<string, unknown>)[entity] = { ...current[entity as RowEntity] };
       }
+      if (entity === 'txns') next.deletedImportKeys = { ...current.deletedImportKeys };
       for (const id of ids) buildRow(merger, next, entity, id);
     }
     current = next;
@@ -228,8 +377,16 @@ export async function openStore(opts: OpenStoreOptions = {}): Promise<Store> {
   integrate(load(stored.map((r) => r.op)));
 
   async function write(entity: Entity, id: ID, value: Record<string, unknown>): Promise<void> {
+    if (!(ENTITIES as readonly string[]).includes(entity)) throw new TypeError(`Unknown table "${String(entity)}"`);
+    if (typeof id !== 'string' || !id) throw new TypeError(`A ${entity} row needs an id`);
     const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) if (!BAD_KEYS.has(k)) clean[k] = v === undefined ? null : v;
+    for (const [k, v] of Object.entries(value)) {
+      if (BAD_KEYS.has(k)) continue;
+      const val = v === undefined ? null : v;
+      // Fail loudly: a bad local write would otherwise be stored and then ignored everywhere.
+      if (!validField(entity, k, val)) throw new TypeError(`Invalid value for ${entity}.${k}: ${JSON.stringify(val)}`);
+      clean[k] = val;
+    }
     if (!Object.keys(clean).length) return;
     const op: Op = { hlc: clock.tick(), device: deviceId!, entity, id, value: clean };
     seen.add(opKey(op));
@@ -272,14 +429,31 @@ export async function openStore(opts: OpenStoreOptions = {}): Promise<Store> {
     },
     exportAll: async () => ops.slice(),
     async replaceAll(list) {
+      if (!Array.isArray(list)) throw new TypeError('Nothing to restore.');
+      // Validate and de-duplicate first, without touching the live state.
+      const keys = new Set<string>();
+      const fresh: Op[] = [];
+      for (const op of list) {
+        if (!isValidOp(op)) continue;
+        const k = opKey(op);
+        if (keys.has(k)) continue;
+        keys.add(k);
+        fresh.push(op);
+      }
+      if (!fresh.length) throw new Error('That backup has no changes in it, so nothing was replaced.');
+      // One transaction: either the whole log is swapped or nothing changes.
+      await db.replaceOps(fresh.map((op) => ({ op, own: op.device === deviceId })));
       merger = new Merger();
       ops = [];
-      seen = new Set();
+      seen = keys;
       current = emptyState();
-      const fresh = load(list);
-      await db.clearOps();
-      if (fresh.length) await db.addOps(fresh.map((op) => ({ op, own: op.device === deviceId })));
-      integrate(fresh);
+      const before = batchDepth;
+      batchDepth++; // a single notify at the end
+      try {
+        integrate(fresh);
+      } finally {
+        batchDepth = before;
+      }
       changed();
     },
     opCount: () => ops.length,

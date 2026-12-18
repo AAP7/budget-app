@@ -13,7 +13,7 @@
 </section>
 
 <style>
-  .kit { background: #fff; border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 14px; border: 2px dashed var(--border); }
+  .kit { background: var(--card); border-radius: 18px; padding: 16px; display: flex; flex-direction: column; gap: 14px; border: 2px dashed var(--border); }
   .groups { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   li { display: flex; align-items: baseline; gap: 8px; }
   .n { font-size: 12px; color: var(--muted); width: 14px; text-align: right; }

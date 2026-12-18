@@ -246,7 +246,7 @@
     {@render header('Fixed bills', 'Things that cost about the same each month. Bills left at $0 are skipped.')}
     <section class="card stack">
       {#each bills as b, i}
-        <div class="line">
+        <div class="line bill">
           <label class="field grow"><span>Bill</span><input class="input" bind:value={b.name} /></label>
           <div class="amt"><MoneyField bind:cents={b.amount} label="Per month" /></div>
           <label class="field due"><span>Due day</span><input class="input" type="number" min="1" max="31" inputmode="numeric" bind:value={b.due} /></label>
@@ -261,7 +261,7 @@
     {@render header('Everyday spending', 'A monthly budget for each. Safe to spend is built from these.')}
     <section class="card stack">
       {#each everyday as c, i}
-        <div class="line">
+        <div class="line pair">
           <label class="field grow"><span>Category</span><input class="input" bind:value={c.name} /></label>
           <div class="amt"><MoneyField bind:cents={c.amount} label="Per month" /></div>
           <button type="button" class="x" aria-label="Remove {c.name || 'category'}" onclick={() => everyday.splice(i, 1)}>×</button>
@@ -294,7 +294,7 @@
     {@render header('Account balances', "What your bank shows today. Imports and entries keep them current.")}
     <section class="card stack">
       {#each accounts as a, i}
-        <div class="line">
+        <div class="line pair">
           <label class="field grow"><span>Account</span><input class="input" bind:value={a.name} /></label>
           <div class="amt"><MoneyField bind:cents={a.balance} label={a.kind === 'credit' ? 'You owe' : 'Balance'} /></div>
           <button type="button" class="x" aria-label="Remove {a.name || 'account'}" onclick={() => accounts.splice(i, 1)}>×</button>
@@ -378,7 +378,7 @@
 <style>
   .ob { gap: 16px; }
   .hero { display: flex; flex-direction: column; gap: 12px; padding-top: 28px; }
-  .logo { width: 56px; height: 56px; border-radius: 18px; background: var(--ink); display: flex; align-items: center; justify-content: center; }
+  .logo { width: 56px; height: 56px; border-radius: 18px; background: var(--hero); display: flex; align-items: center; justify-content: center; }
   .big { font-size: 34px; line-height: 1.1; }
   .points { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
   .points li { display: flex; gap: 10px; align-items: flex-start; }
@@ -387,8 +387,23 @@
   .stack0 { display: flex; flex-direction: column; gap: 6px; border: 0; padding: 0; margin: 0; }
   .line { display: flex; gap: 8px; align-items: flex-end; }
   .grow { flex: 1; min-width: 0; }
-  .amt { width: 116px; flex: none; }
-  .due { width: 72px; flex: none; }
+  .amt { flex: 0 1 120px; min-width: 96px; }
+  .due { width: 76px; flex: none; }
+  /* A bill: name and remove on top, amount and due day under it. */
+  .line.bill { display: grid; grid-template-columns: minmax(0, 1fr) 76px 44px; grid-template-areas: 'name name x' 'amt due .'; gap: 8px; align-items: end; }
+  .line.bill + .line.bill { border-top: 1px solid var(--line2); padding-top: 12px; }
+  .line.bill > .grow { grid-area: name; }
+  .line.bill > .amt { grid-area: amt; min-width: 0; }
+  .line.bill > .due { grid-area: due; width: auto; }
+  .line.bill > .x { grid-area: x; }
+  /* Narrow phones: name on its own line, amount under it. */
+  @media (max-width: 379px) {
+    .line.pair { display: grid; grid-template-columns: minmax(0, 1fr) 44px; grid-template-areas: 'name x' 'amt .'; gap: 8px; align-items: end; }
+    .line.pair + .line.pair { border-top: 1px solid var(--line2); padding-top: 12px; }
+    .line.pair > .grow { grid-area: name; }
+    .line.pair > .amt { grid-area: amt; min-width: 0; }
+    .line.pair > .x { grid-area: x; }
+  }
   .x { width: 44px; height: 48px; border: 0; background: transparent; font-size: 22px; color: var(--muted); flex: none; border-radius: 10px; }
   .nav { display: flex; gap: 8px; margin-top: auto; }
   .nav .grow { flex: 1; }

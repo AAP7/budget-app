@@ -9,6 +9,8 @@
   import { affordCheck, type AffordAction, type AffordOption } from '../../core/afford';
   import { mainChequing } from '../../core/money';
   import { randomId } from '../../core/ids';
+  import { createSpread } from '../../core/spread';
+  import { addMonths, monthOf } from '../../core/dates';
 
   const presets = [
     { label: 'Dinner out', amount: 4500 },
@@ -32,9 +34,6 @@
   const chosenIndex = $derived(picked ?? Math.max(0, r.options.findIndex((o) => o.best)));
   const chosen = $derived<AffordOption | undefined>(r.options[chosenIndex]);
 
-  const tone = $derived(
-    r.verdict === 'easy' ? { bg: '#E6F2EB', ink: '#14532F' } : r.verdict === 'tight' ? { bg: '#FBEDE2', ink: '#6B3207' } : { bg: '#F1F2EF', ink: '#14181D' },
-  );
 
   const label = $derived(what.trim() || 'This purchase');
 
@@ -112,12 +111,21 @@
           break;
         }
         case 'spread': {
-          const id = randomId();
-          await s.put('categories', {
-            id, name: `${label} (3 payments)`, group: 'bills', monthlyBudget: o.monthly ?? 0,
+          const months = 3;
+          const startMonth = addMonths(monthOf(app.today), 1);
+          const sp = await createSpread(s, {
+            name: label === 'This purchase' ? 'Purchase' : label,
+            total: amount,
+            months,
+            startMonth,
+            monthly: o.monthly,
             dueDay: Math.min(28, parseInt(app.today.slice(8), 10)),
           });
-          toast.show(`Added as a ${dollars(o.monthly ?? 0)} monthly bill. Remove it after 3 payments.`, { label: 'Undo', run: () => s.remove('categories', id) }, 8000);
+          toast.show(
+            `Added a ${dollars(sp.category.monthlyBudget)} monthly bill until ${date(sp.endMonth, 'month')}.`,
+            { label: 'Undo', run: sp.undo },
+            8000,
+          );
           go('/budget');
           break;
         }
@@ -150,7 +158,7 @@
   </section>
 
   {#if amount > 0}
-    <section aria-live="polite" class="verdict" style:background={tone.bg} style:color={tone.ink}>
+    <section aria-live="polite" class="verdict {r.verdict}">
       <div class="v-title">{r.title}</div>
       <div class="v-body num">{r.body}</div>
     </section>
@@ -179,15 +187,17 @@
   .amt:focus { outline: none; }
   .amt-wrap:focus-within { box-shadow: 0 2px 0 var(--blue); }
   .what .input { min-height: 44px; font-size: 14px; }
-  .verdict { border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+  .verdict { border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px; background: var(--chip); color: var(--ink); }
+  .verdict.easy { background: var(--green-tint); color: var(--green-ink); }
+  .verdict.tight { background: var(--amber-tint); color: var(--amber-ink); }
   .v-title { font-size: 18px; font-weight: 700; }
   .v-body { font-size: 14px; line-height: 1.45; }
   .options { display: flex; flex-direction: column; gap: 8px; }
   .opt {
-    text-align: left; background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 12px 16px;
+    text-align: left; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 12px 16px;
     display: flex; flex-direction: column; gap: 3px; color: var(--ink);
   }
-  .opt[aria-pressed='true'] { border: 2px solid var(--blue); padding: 11px 15px; }
+  .opt[aria-pressed='true'] { border: 2px solid var(--blue-bg); padding: 11px 15px; }
   .opt-top { display: flex; justify-content: space-between; gap: 8px; width: 100%; font-size: 15px; font-weight: 600; }
   .tag { color: var(--blue); font-size: 13px; white-space: nowrap; }
   .opt-body { font-size: 13px; line-height: 1.4; color: var(--muted2); }

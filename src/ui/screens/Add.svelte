@@ -103,6 +103,7 @@
   }
 
   const checkHref = $derived(href(`/afford?${new URLSearchParams({ amount: String(cents), ...(payee.trim() ? { what: payee.trim() } : {}) })}`));
+  const amountText = $derived(money(cents, { cents: 'always' }));
   const dateLabel = $derived(txnDate === app.today ? 'Today' : date(txnDate, 'weekdayShort'));
 </script>
 
@@ -118,7 +119,7 @@
     </div>
     <h1 class="sr-only">Add a transaction</h1>
 
-    <div class="amount display num" aria-live="polite" aria-label="Amount {money(cents, { cents: 'always' })}">{money(cents, { cents: 'always' })}</div>
+    <div class="amount display num" class:long={amountText.length > 10} class:longer={amountText.length > 12} aria-live="polite" aria-label="Amount {amountText}">{amountText}</div>
 
     <button type="button" class="catline" aria-expanded={pickingCat} onclick={() => (pickingCat = !pickingCat)}>
       {#if cat}
@@ -182,10 +183,10 @@
 
     <div class="actions">
       {#if kind === 'spent'}
-        <a href={checkHref} class="check" aria-disabled={!cents}>Just check</a>
+        <a href={checkHref} class="check" aria-disabled={!cents} tabindex={cents ? undefined : -1}>Just check</a>
       {/if}
       <button type="button" class="save" onclick={save} disabled={busy || !cents || !accountId}>
-        Add {money(cents, { cents: 'always' })}
+        Add {amountText}
       </button>
     </div>
     {#if !accounts.length}
@@ -196,18 +197,21 @@
 </div>
 
 <style>
-  .backdrop { background: #59616a; min-height: 100vh; min-height: 100dvh; padding-top: 48px; }
+  .backdrop { background: var(--scrim); min-height: 100vh; min-height: 100dvh; padding-top: calc(64px + env(safe-area-inset-top)); }
   .sheet {
     background: var(--bg); border-radius: 22px 22px 0 0; padding: 10px 16px calc(20px + env(safe-area-inset-bottom));
-    display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 48px);
+    display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 64px - env(safe-area-inset-top));
   }
   .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--border); align-self: center; }
   .top { display: flex; align-items: center; gap: 10px; }
   .cancel { height: 44px; display: flex; align-items: center; font-size: 15px; font-weight: 600; }
   .seg { flex: 1; display: flex; background: var(--line); border-radius: 12px; padding: 3px; }
   .seg button { flex: 1; height: 44px; border: 0; border-radius: 10px; background: transparent; font-size: 14px; color: var(--muted2); }
-  .seg button[aria-pressed='true'] { background: #fff; font-weight: 600; color: var(--ink); }
-  .amount { text-align: center; font-size: 56px; padding-top: 6px; }
+  .seg button[aria-pressed='true'] { background: var(--card); font-weight: 600; color: var(--ink); }
+  .amount { text-align: center; font-size: 56px; line-height: 1.15; padding-top: 6px; white-space: nowrap; }
+  .amount.long { font-size: 46px; padding-top: 12px; }
+  .amount.longer { font-size: 38px; padding-top: 18px; }
+  .chips .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .catline { border: 0; background: none; text-align: center; font-size: 14px; color: var(--muted2); min-height: 44px; }
   .pickone { color: var(--amber-text); font-weight: 600; }
   .center { justify-content: center; }
@@ -215,7 +219,7 @@
   .payee-row { display: flex; gap: 8px; }
   .meta { display: flex; gap: 8px; font-size: 13px; }
   .meta > button, .meta select, .meta .small-in {
-    flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 10px; background: #fff; font-size: 13px; text-align: center;
+    flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 10px; background: var(--card); font-size: 13px; text-align: center;
     padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .meta select { appearance: none; -webkit-appearance: none; text-align-last: center; }
@@ -225,6 +229,6 @@
     font-size: 15px; font-weight: 600;
   }
   .check[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
-  .save { flex: 1; height: 54px; border: 0; border-radius: 14px; background: var(--blue); color: #fff; font-size: 17px; font-weight: 600; }
+  .save { flex: 1; height: 54px; border: 0; border-radius: 14px; background: var(--blue-bg); color: #fff; font-size: 17px; font-weight: 600; }
   .after { text-align: center; font-size: 13px; color: var(--muted2); min-height: 18px; }
 </style>

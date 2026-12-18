@@ -10,7 +10,12 @@ function open(): Promise<IDBDatabase> {
   dbp = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Another tab is wiping (or upgrading) the database: let go at once so the wipe is not blocked.
+      db.onversionchange = () => { db.close(); dbp = null; };
+      resolve(db);
+    };
     req.onerror = () => { dbp = null; reject(req.error); };
   });
   return dbp;

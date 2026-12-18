@@ -8,7 +8,7 @@
 
   const txnId = $derived(router.current.param ?? latestPaycheck(app.state)?.id ?? '');
   const r = $derived(txnId ? paycheckReceipt(app.state, txnId) : null);
-  const DOT: Record<string, string> = { bills: '#59616A', everyday: '#14181D', savings: '#1E7A4C', notPlanned: '#8E968C' };
+  const DOT: Record<string, string> = { bills: 'var(--seg-bills)', everyday: 'var(--seg-every)', savings: 'var(--green-bg)', notPlanned: 'var(--seg-free)' };
 
   let accepted = $state(false);
   // Bold the first sentence of the suggestion, as in the design.
@@ -35,7 +35,7 @@
   }
 </script>
 
-<div class="screen">
+<div class="screen receipt-screen">
   {#if !r}
     <TopBar title="Paycheck receipt" back="/budget" />
     <p class="muted">No paycheck to show yet. When pay arrives (from an import or added as "Got money" in the Pay category), you'll see where every dollar goes.</p>
@@ -77,7 +77,7 @@
     {#if r.suggestion && !accepted}
       <section class="suggest">
         <div class="s-text"><b>{sugHead}</b>{sugRest}</div>
-        <button type="button" class="btn blue sm" onclick={acceptSuggestion}>{r.suggestion.cta}</button>
+        <button type="button" class="btn blue s-btn" onclick={acceptSuggestion}>{r.suggestion.cta}</button>
       </section>
     {/if}
 
@@ -91,14 +91,17 @@
 </div>
 
 <style>
-  .title { font-size: 34px; }
+  .receipt-screen { padding-top: calc(14px + env(safe-area-inset-top)); }
+  .title { font-size: 34px; overflow-wrap: anywhere; }
+  .s-btn { min-height: 44px; border-radius: 12px; font-size: 15px; padding: 8px 16px; line-height: 1.3; }
   .lead { margin-top: 4px; font-size: 15px; color: var(--muted2); }
   .receipt { border-radius: 18px; padding: 6px 16px; }
   .line { padding: 10px 0; border-bottom: 1px dashed var(--border); }
   .top { display: flex; align-items: baseline; gap: 8px; }
   .top i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
   .name { font-size: 15px; font-weight: 600; }
-  .leader { flex: 1; border-bottom: 1px dotted #b9bfb8; transform: translateY(-4px); }
+  .top b { white-space: nowrap; }
+  .leader { flex: 1; border-bottom: 1px dotted var(--leader); transform: translateY(-4px); }
   .sub { font-size: 12px; color: var(--muted); margin: 3px 0 0 17px; }
   .total { display: flex; align-items: baseline; padding: 12px 0 10px; }
   .total span { flex: 1; font-size: 15px; font-weight: 700; }

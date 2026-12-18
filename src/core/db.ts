@@ -33,6 +33,8 @@ export interface DB {
   /** Own ops with seq > after, and the highest seq returned (or `after` if none). */
   ownOpsAfter(after: number): Promise<{ seq: number; ops: Op[] }>;
   clearOps(): Promise<void>;
+  /** Clear the log and append `entries` in ONE transaction (all or nothing). Returns new seqs. */
+  replaceOps(entries: { op: Op; own: boolean }[]): Promise<number[]>;
   /** Encrypted (when keyed) key-value store. */
   get<T>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
@@ -68,7 +70,12 @@ function openRaw(name: string): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(KV)) db.createObjectStore(KV);
       if (!db.objectStoreNames.contains(PLAIN)) db.createObjectStore(PLAIN);
     };
-    r.onsuccess = () => resolve(r.result);
+    r.onsuccess = () => {
+      const db = r.result;
+      // Let another tab's upgrade or wipe go ahead instead of blocking it.
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     r.onerror = () => reject(r.error);
     r.onblocked = () => reject(new Error('The app is open in another tab. Close it and try again.'));
   });
@@ -92,6 +99,23 @@ export async function openDB(name: string, key?: CryptoKey): Promise<DB> {
   const open = <T>(data: unknown, aad: string): Promise<T> =>
     key ? decryptJSON<T>(key, data as { iv: string; ct: string }, aad) : Promise.resolve(data as T);
 
+  // The `own` flag sits outside the ciphertext, so it is bound in as AAD: flipping it in a
+  // copied profile makes the record fail to open instead of changing what sync pushes.
+  const opAad = (own: boolean) => (own ? 'op:own' : 'op:remote');
+  async function openOp(v: OpRecord): Promise<Op> {
+    if (!key) return v.data as Op;
+    try {
+      return await open<Op>(v.data, opAad(v.own));
+    } catch (err) {
+      // Records written before `own` was bound used the plain 'op' AAD.
+      try {
+        return await open<Op>(v.data, 'op');
+      } catch {
+        throw err;
+      }
+    }
+  }
+
   async function readOps(range?: IDBKeyRange): Promise<StoredOp[]> {
     const tx = idb.transaction(OPS, 'readonly');
     const store = tx.objectStore(OPS);
@@ -99,7 +123,7 @@ export async function openDB(name: string, key?: CryptoKey): Promise<DB> {
       req(store.getAllKeys(range)) as Promise<number[]>,
       req(store.getAll(range)) as Promise<OpRecord[]>,
     ]);
-    const ops = await Promise.all(values.map((v) => open<Op>(v.data, 'op')));
+    const ops = await Promise.all(values.map((v) => openOp(v)));
     return keys.map((seq, i) => ({ seq, own: values[i].own, op: ops[i] }));
   }
 
@@ -126,7 +150,7 @@ export async function openDB(name: string, key?: CryptoKey): Promise<DB> {
     name,
     encrypted: !!key,
     async addOps(entries) {
-      const sealed = await Promise.all(entries.map((e) => seal(e.op, 'op')));
+      const sealed = await Promise.all(entries.map((e) => seal(e.op, opAad(e.own))));
       const tx = idb.transaction(OPS, 'readwrite');
       const store = tx.objectStore(OPS);
       const reqs = entries.map((e, i) => req(store.add({ own: e.own, data: sealed[i] } satisfies OpRecord)));
@@ -138,6 +162,15 @@ export async function openDB(name: string, key?: CryptoKey): Promise<DB> {
       const rows = await readOps(IDBKeyRange.lowerBound(after, true));
       const own = rows.filter((r) => r.own);
       return { seq: own.length ? own[own.length - 1].seq : after, ops: own.map((r) => r.op) };
+    },
+    async replaceOps(entries) {
+      const sealed = await Promise.all(entries.map((e) => seal(e.op, opAad(e.own))));
+      const tx = idb.transaction(OPS, 'readwrite');
+      const store = tx.objectStore(OPS);
+      store.clear(); // keeps the key generator, so seqs are never reused
+      const reqs = entries.map((e, i) => req(store.add({ own: e.own, data: sealed[i] } satisfies OpRecord)));
+      const [seqs] = await Promise.all([Promise.all(reqs), done(tx)]);
+      return seqs as number[];
     },
     async clearOps() {
       const tx = idb.transaction(OPS, 'readwrite');

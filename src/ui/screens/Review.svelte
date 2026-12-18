@@ -23,6 +23,12 @@
     return [...list.filter((t) => rank(t) < 0), ...list.filter((t) => rank(t) >= 0).sort((a, b) => rank(a) - rank(b))];
   });
   const current = $derived(queue[0] ?? null);
+  // Newest imported txn date, used when no import summary was saved (e.g. example data).
+  const lastImportDate = $derived.by(() => {
+    let d = '';
+    for (const t of Object.values(app.state.txns)) if (t.importKey && !t.reviewed && t.date > d) d = t.date;
+    return d;
+  });
   const rest = $derived(queue.slice(1));
   const total = $derived(queue.length + doneCount);
 
@@ -125,12 +131,12 @@
 <div class="screen tabbed">
   <div class="head">
     <span class="small muted">
-      {#if info}From your {date(info.date)} import{#if info.duplicates} · {info.duplicates} {info.duplicates === 1 ? 'duplicate' : 'duplicates'} skipped{/if}{:else}Check what came in{/if}
+      {#if info}From your {date(info.date)} import{#if info.duplicates} · {info.duplicates} {info.duplicates === 1 ? 'duplicate' : 'duplicates'} skipped{/if}{:else if lastImportDate}From your {date(lastImportDate)} import{:else}Check what came in{/if}
     </span>
     <h1 class="h1" aria-live="polite">{queue.length ? `${queue.length} new to check` : 'All caught up'}</h1>
   </div>
-  <div class="progress" role="progressbar" aria-label="Checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={doneCount}>
-    <div style:width="{total ? Math.max(4, (doneCount / total) * 100) : 100}%"></div>
+  <div class="progress" role="progressbar" aria-label="Checked" aria-valuemin={0} aria-valuemax={total} aria-valuenow={doneCount} aria-valuetext="{doneCount} of {total} checked">
+    <div style:width="{total ? ((doneCount + (queue.length ? 1 : 0)) / total) * 100 : 100}%"></div>
   </div>
 
   {#if offer}
@@ -148,7 +154,7 @@
       <div class="t-top">
         <div class="col">
           <b class="payee">{current.payee}</b>
-          <span class="small muted">{date(current.date, 'weekdayShort') + (acct ? ` · ${acct.name}${acct.last4 ? ` ••${acct.last4}` : ''}` : '')}</span>
+          <span class="small muted">{date(current.date, 'weekdayShort') + (acct ? ` · ${acct.name}${acct.last4 ? `\u00a0••${acct.last4}` : ''}` : '')}</span>
         </div>
         <b class="display amt num">{money(current.amount, { cents: 'always' })}</b>
       </div>
@@ -206,8 +212,8 @@
 <style>
   .head { display: flex; flex-direction: column; gap: 2px; }
   .progress { height: 6px; background: var(--line); border-radius: 99px; }
-  .progress div { height: 6px; background: var(--blue); border-radius: 99px; transition: width 0.25s; }
-  .txn { display: flex; flex-direction: column; gap: 14px; box-shadow: 0 2px 10px rgba(20, 24, 29, 0.06); }
+  .progress div { height: 6px; background: var(--blue-bg); border-radius: 99px; transition: width 0.25s; }
+  .txn { display: flex; flex-direction: column; gap: 14px; box-shadow: 0 2px 10px var(--shadow); }
   .t-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
   .col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .gap8 { gap: 8px; }
@@ -221,7 +227,8 @@
   .next-head { display: flex; justify-content: space-between; align-items: center; min-height: 40px; }
   .n-row { display: flex; align-items: center; gap: 10px; min-height: 42px; border-top: 1px solid var(--line2); font-size: 14px; }
   .desc { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .n-amt { width: 78px; text-align: right; }
+  .n-amt { min-width: 78px; text-align: right; white-space: nowrap; flex: none; }
+  .n-row .pill { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
   .accept { margin-top: 8px; border-radius: 12px; }
   .offer { display: flex; flex-direction: column; gap: 10px; }
   .offer-btns { display: flex; gap: 8px; justify-content: flex-end; }

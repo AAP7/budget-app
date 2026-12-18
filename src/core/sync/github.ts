@@ -6,7 +6,7 @@
 //
 // Only ciphertext ever goes to GitHub. The token is sent only to https://api.github.com.
 
-import { fromBase64, toBase64 } from '../crypto';
+import { MAX_BLOB_BYTES, fromBase64, toBase64 } from '../crypto';
 import type { Transport } from './transport';
 
 export type GitHubErrorCode =
@@ -16,6 +16,7 @@ export type GitHubErrorCode =
   | 'rate_limited'
   | 'offline'
   | 'conflict'
+  | 'too_large'
   | 'server'
   | 'unknown';
 
@@ -60,10 +61,18 @@ interface TreeEntry {
   type: string;
   sha: string;
   mode?: string;
+  size?: number;
 }
 
 const API = 'https://api.github.com';
 const NAME_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+const BRANCH_RE = /^(?!.*\.\.)[A-Za-z0-9._-][A-Za-z0-9._/-]{0,99}$/;
+/** Visible ASCII only: a token can never smuggle a header line break or odd bytes. */
+const TOKEN_RE = /^[\x21-\x7e]{1,500}$/;
+/** Largest file we will download: a real sync file is never bigger than this. */
+const MAX_FILE_BYTES = MAX_BLOB_BYTES + 0x10000;
+/** Keep at most this many bytes of downloaded files in memory. */
+const BLOB_CACHE_BYTES = 8 * 1024 * 1024;
 
 function fmtTime(d: Date): string {
   return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -97,19 +106,37 @@ export class GitHubTransport implements Transport {
   tokenExpiresAt?: Date;
 
   constructor(opts: GitHubOptions) {
-    if (!NAME_RE.test(opts.owner) || !NAME_RE.test(opts.repo)) {
+    if (!NAME_RE.test(opts.owner) || !NAME_RE.test(opts.repo) || opts.owner === '..' || opts.repo === '..' || opts.owner === '.' || opts.repo === '.') {
       throw new GitHubError('not_found', 'The repo name does not look right. Use the form owner/repo.');
+    }
+    const branch = opts.branch ?? 'main';
+    if (!BRANCH_RE.test(branch)) throw new GitHubError('not_found', 'The branch name does not look right.');
+    const token = String(opts.token ?? '').trim();
+    if (!TOKEN_RE.test(token)) {
+      throw new GitHubError('bad_token', 'That sync key (token) does not look right. Copy it again from GitHub, with no spaces.');
     }
     this.owner = opts.owner;
     this.repo = opts.repo;
-    this.branch = opts.branch ?? 'main';
-    this.token = opts.token.trim();
+    this.branch = branch;
+    this.token = token;
     this.f = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.author = opts.author ?? { name: 'sync', email: 'sync@example.invalid' };
   }
 
   private url(p: string): string {
+    // The token is only ever sent to this one origin, in a header (never in a URL).
     return `${API}/repos/${this.owner}/${this.repo}${p}`;
+  }
+
+  private blobCacheBytes = 0;
+  private cacheBlob(sha: string, bytes: Uint8Array): void {
+    if (bytes.length > BLOB_CACHE_BYTES) return;
+    if (this.blobCacheBytes + bytes.length > BLOB_CACHE_BYTES) {
+      this.blobs.clear();
+      this.blobCacheBytes = 0;
+    }
+    this.blobs.set(sha, bytes);
+    this.blobCacheBytes += bytes.length;
   }
 
   private async raw(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<Response> {
@@ -128,6 +155,9 @@ export class GitHubTransport implements Transport {
         body: body === undefined ? undefined : JSON.stringify(body),
         // Our own ETag handling; never let the browser serve a stale branch head.
         cache: 'no-store',
+        // No cookies, no Referer: GitHub learns nothing about where the app is hosted.
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
       });
     } catch {
       throw new GitHubError('offline', 'Could not reach GitHub. Check your internet connection and try again.');
@@ -261,19 +291,35 @@ export class GitHubTransport implements Transport {
     if (!e) return null;
     const hit = this.blobs.get(e.sha);
     if (hit) return hit.slice();
+    // A hostile repo could hold a huge file to exhaust memory: refuse before downloading it.
+    if (typeof e.size === 'number' && e.size > MAX_FILE_BYTES) {
+      throw new GitHubError('too_large', `A file in the sync repo (${path}) is far too big to be a sync file. Sync is paused; check the repo on GitHub.`);
+    }
     const data = await this.json<{ content: string; encoding: string }>('GET', `/git/blobs/${e.sha}`);
     if (data.encoding !== 'base64') throw new GitHubError('unknown', 'GitHub returned a file in an unexpected format.');
+    if (data.content.length > (MAX_FILE_BYTES / 3) * 4 + 1_000_000) {
+      throw new GitHubError('too_large', `A file in the sync repo (${path}) is far too big to be a sync file. Sync is paused; check the repo on GitHub.`);
+    }
     const bytes = fromBase64(data.content);
-    this.blobs.set(e.sha, bytes);
+    this.cacheBlob(e.sha, bytes);
     return bytes.slice();
   }
 
   // ------------------------------------------------------------ writing
 
+  /** Refuse to replace a file that already exists (sync files are append-only). */
+  private async assertNew(head: string, paths: string[]): Promise<void> {
+    const have = new Set((await this.entries(head)).map((e) => e.path));
+    if (paths.some((p) => have.has(p))) {
+      throw new GitHubError('conflict', 'Another device or tab saved at the same moment. Try syncing again.');
+    }
+  }
+
   async putMany(files: { path: string; bytes: Uint8Array }[], message: string): Promise<void> {
     if (files.length === 0) return;
     let rest = files;
     let head = await this.readHead(true);
+    if (head) await this.assertNew(head, files.map((f) => f.path));
     if (!head) {
       // Empty repo or branch: the Git Data API cannot create the first commit, the contents API can.
       const [first, ...others] = files;
@@ -293,10 +339,7 @@ export class GitHubTransport implements Transport {
 
     const blobShas = await Promise.all(
       rest.map((f) =>
-        this.json<{ sha: string }>('POST', '/git/blobs', { content: toBase64(f.bytes), encoding: 'base64' }, 'write').then((r) => {
-          this.blobs.set(r.sha, f.bytes.slice());
-          return r.sha;
-        }),
+        this.json<{ sha: string }>('POST', '/git/blobs', { content: toBase64(f.bytes), encoding: 'base64' }, 'write').then((r) => r.sha),
       ),
     );
     const treeItems = rest.map((f, i) => ({ path: f.path, mode: '100644', type: 'blob', sha: blobShas[i] }));
@@ -318,10 +361,12 @@ export class GitHubTransport implements Transport {
         return;
       }
       if (res.status !== 422 || attempt === 1) throw await this.fail(res, 'write');
-      // Someone else moved the branch: rebuild on top of the new head (each device writes only its own folder).
+      // Someone else moved the branch: rebuild on top of the new head (each device writes only its
+      // own folder), unless they wrote one of our paths (another tab of this device): then stop.
       const h = await this.readHead(true);
       if (!h) throw new GitHubError('conflict', 'The sync repo changed unexpectedly. Try syncing again.');
       head = h;
+      await this.assertNew(head, rest.map((f) => f.path));
     }
   }
 

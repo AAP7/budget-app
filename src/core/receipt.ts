@@ -1,7 +1,9 @@
 // Paycheck receipt: where every dollar of one paycheck goes.
-import { formatDollars } from './format';
-import { activeCategories, activeGoals, goalRow, resolveCategory } from './money';
+import { formatDollars, formatMoney } from './format';
+import { activeCategories, activeGoals, billsPlannedOf, contributionOf, everydayBudgetOf, goalRow, resolveCategory } from './money';
 import type { Cents, ID, ISODate, State, Txn } from './types';
+import { stateForMonth } from './spread';
+import { monthOf } from './dates';
 
 export interface ReceiptGoalItem {
   goalId: ID;
@@ -80,22 +82,30 @@ export function latestPaycheck(s: State): Txn | null {
  */
 export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
   const txn = s.txns[txnId];
-  if (!txn) return null;
-  const $ = (c: Cents) => formatDollars(c, { locale: s.settings.locale, currency: s.settings.currency });
+  if (txn?.date) s = stateForMonth(s, monthOf(txn.date));
+  // A receipt splits money that came in: nothing to split for money out, $0 or a deleted txn.
+  if (!txn || txn.deleted || !Number.isFinite(txn.amount) || txn.amount <= 0) return null;
+  const fmt = { locale: s.settings.locale, currency: s.settings.currency };
+  const $ = (c: Cents) => formatDollars(c, fmt);
+  /** Whole dollars when whole, else with cents (so 30¢ short never reads "$0 less"). */
+  const $c = (c: Cents) => formatMoney(c, fmt);
   const amount = txn.amount;
   const n = Math.max(1, new Set(s.plan.payDays ?? []).size);
   const monthlyPay = s.plan.monthlyPay;
   const expected = monthlyPay > 0 ? Math.round(monthlyPay / n) : amount;
   const planned = monthlyPay > 0;
 
-  const billCats = activeCategories(s, 'bills');
-  const dayCats = activeCategories(s, 'everyday');
-  const goals = activeGoals(s).filter((g) => g.monthly + (g.borrowed?.monthly ?? 0) > 0);
+  // Biggest first, so the sub lines read "rent, insurance, …".
+  const byBudget = (a: { monthlyBudget: Cents; name: string }, b: { monthlyBudget: Cents; name: string }) =>
+    b.monthlyBudget - a.monthlyBudget || a.name.localeCompare(b.name);
+  const billCats = activeCategories(s, 'bills').sort(byBudget);
+  const dayCats = activeCategories(s, 'everyday').sort(byBudget);
+  const goals = activeGoals(s).filter((g) => contributionOf(g) > 0);
 
-  let bills = planned ? roundDollars(billCats.reduce((a, c) => a + c.monthlyBudget, 0) / n) : 0;
-  let everyday = planned ? roundDollars(dayCats.reduce((a, c) => a + c.monthlyBudget, 0) / n) : 0;
+  const bills = planned ? roundDollars(billsPlannedOf(s) / n) : 0;
+  let everyday = planned ? roundDollars(everydayBudgetOf(s) / n) : 0;
   const items: ReceiptGoalItem[] = planned
-    ? goals.map((g) => ({ goalId: g.id, name: g.name, amount: roundDollars((g.monthly + (g.borrowed?.monthly ?? 0)) / n) }))
+    ? goals.map((g) => ({ goalId: g.id, name: g.name, amount: roundDollars(contributionOf(g) / n) }))
     : [];
   const savings = () => items.reduce((a, i) => a + i.amount, 0);
 
@@ -152,13 +162,13 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
   let note = 'Bills always come first. If a paycheck is short, savings get trimmed before bills or everyday money.';
   if (short) {
     const parts: string[] = [];
-    if (trimmed.notPlanned > 0) parts.push(`${$(trimmed.notPlanned)} from Not planned yet`);
-    if (trimmed.savings > 0) parts.push(`${$(trimmed.savings)} from savings`);
-    if (trimmed.everyday > 0) parts.push(`${$(trimmed.everyday)} from everyday`);
+    if (trimmed.notPlanned > 0) parts.push(`${$c(trimmed.notPlanned)} from Not planned yet`);
+    if (trimmed.savings > 0) parts.push(`${$c(trimmed.savings)} from savings`);
+    if (trimmed.everyday > 0) parts.push(`${$c(trimmed.everyday)} from everyday`);
     note =
-      `This paycheck is ${$(shortBy)} less than the usual ${$(expected)}. ` +
+      `This paycheck is ${$c(shortBy)} less than the usual ${$c(expected)}. ` +
       (parts.length ? `We trimmed ${parts.join(', ')}. ` : '') +
-      (notPlanned < 0 ? `It doesn't cover this paycheck's share of bills: ${$(-notPlanned)} is missing.` : 'Bills are fully covered.');
+      (notPlanned < 0 ? `It doesn't cover this paycheck's share of bills: ${$c(-notPlanned)} is missing.` : 'Bills are fully covered.');
   }
 
   const savedSub = items.length

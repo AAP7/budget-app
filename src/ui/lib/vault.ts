@@ -40,20 +40,27 @@ export async function createVault(pin: string, existing?: { key: CryptoKey; code
   return { key, code, vault };
 }
 
-/** Try the PIN. Counts failures; after MAX_PIN_TRIES the PIN is refused until the Recovery Kit is used. */
-export async function unlockWithPin(pin: string): Promise<{ key: CryptoKey; vault: VaultRecord }> {
-  const vault = await loadVault();
-  if (!vault) throw new Error('Nothing to unlock on this device.');
-  if (vault.failed >= MAX_PIN_TRIES) throw new Error('Too many wrong PINs. Use your Recovery Kit.');
-  try {
-    const key = await unwrapWithPin(vault.pin, pin);
-    if (vault.failed) { vault.failed = 0; await saveVault(vault); }
-    return { key, vault };
-  } catch (e) {
-    vault.failed += 1;
+// One PIN check at a time (across this tab), so parallel attempts cannot share one count.
+let pinQueue: Promise<unknown> = Promise.resolve();
+
+/** Try the PIN. Counts failures; after MAX_PIN_TRIES the PIN is refused until the Recovery Kit is used.
+ *  The attempt is counted *before* the (slow) check and only cleared on success, so closing or
+ *  reloading the app mid-check, or firing several checks at once, cannot dodge the limit. */
+export function unlockWithPin(pin: string): Promise<{ key: CryptoKey; vault: VaultRecord }> {
+  const run = pinQueue.then(async () => {
+    const vault = await loadVault();
+    if (!vault) throw new Error('Nothing to unlock on this device.');
+    const failed = Number.isInteger(vault.failed) && vault.failed >= 0 ? vault.failed : MAX_PIN_TRIES;
+    if (failed >= MAX_PIN_TRIES) throw new Error('Too many wrong PINs. Use your Recovery Kit.');
+    vault.failed = failed + 1;
     await saveVault(vault);
-    throw e;
-  }
+    const key = await unwrapWithPin(vault.pin, pin); // throws WrongSecret; the count stays up
+    vault.failed = 0;
+    await saveVault(vault);
+    return { key, vault };
+  });
+  pinQueue = run.catch(() => undefined);
+  return run;
 }
 
 export async function unlockWithRecovery(code: string): Promise<{ key: CryptoKey; vault: VaultRecord }> {

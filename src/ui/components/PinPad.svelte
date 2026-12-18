@@ -55,9 +55,9 @@
   .d.on { background: var(--ink); border-color: var(--ink); }
   .pad { display: grid; grid-template-columns: repeat(3, 76px); gap: 12px 22px; }
   .key {
-    width: 76px; height: 64px; border-radius: 16px; border: 0; background: #fff; font-size: 26px; font-weight: 500;
+    width: 76px; height: 64px; border-radius: 16px; border: 0; background: var(--card); font-size: 26px; font-weight: 500;
     display: flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums;
   }
   .key:active { background: var(--line); }
-  .key.ok { background: var(--ink); color: #fff; }
+  .key.ok { background: var(--ink); color: var(--on-ink); }
 </style>

@@ -26,9 +26,15 @@
   };
 
   let { name, size = 20, stroke = 'currentColor', weight = 2 }: { name: string; size?: number; stroke?: string; weight?: number } = $props();
+  // Palette colours map to theme variables so icons follow dark mode.
+  const THEMED: Record<string, string> = {
+    '#14181d': 'var(--ink)', '#59616a': 'var(--muted)', '#3e464e': 'var(--muted2)', '#1e7a4c': 'var(--green)',
+    '#b4530c': 'var(--amber)', '#2250c8': 'var(--blue)', '#b42318': 'var(--red)',
+  };
+  const color = $derived(THEMED[stroke.toLowerCase()] ?? stroke);
 </script>
 
-<svg width={size} height={size} viewBox="0 0 24 24" fill="none" {stroke} stroke-width={weight} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style:flex="none">
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" style:color={color} stroke-width={weight} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style:flex="none">
   {#if RECTS[name]}<rect x={RECTS[name][0]} y={RECTS[name][1]} width={RECTS[name][2]} height={RECTS[name][3]} rx="2" />{/if}
   {#each CIRCLES[name] ?? [] as c}<circle cx={c[0]} cy={c[1]} r={c[2]} />{/each}
   {#each PATHS[name] ?? [] as d}<path {d} />{/each}

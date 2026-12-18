@@ -16,7 +16,7 @@
 <style>
   .toast-wrap { position: fixed; left: 0; right: 0; top: calc(8px + env(safe-area-inset-top)); z-index: 50; pointer-events: none; max-width: 480px; margin: 0 auto; padding: 0 16px; }
   .toast {
-    pointer-events: auto; background: var(--ink); color: #fff; border-radius: 12px; min-height: 48px;
+    pointer-events: auto; background: var(--hero); color: #fff; border-radius: 12px; min-height: 48px;
     padding: 0 6px 0 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px;
     box-shadow: 0 6px 20px rgba(20, 24, 29, 0.2);
   }

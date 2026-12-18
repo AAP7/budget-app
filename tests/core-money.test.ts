@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { accountBalances, goalRow, goalsSummary, monthSummary, monthsLeftFor, resolveCategory } from '../src/core/money';
-import { world } from './core-helpers';
+import { randomWorld, world } from './core-helpers';
 
 const base = {
   categories: [
@@ -218,5 +218,104 @@ describe('accounts', () => {
       ['chq', 7500],
       ['visa', -5700],
     ]);
+  });
+});
+
+describe('money: edge cases (review)', () => {
+  it('empty state: everything is zero, nothing is NaN', () => {
+    const m = monthSummary(world({}), '2027-02-28');
+    expect(m).toMatchObject({ daysLeft: 1, safeToSpend: 0, perDay: 0, spent: 0, planned: 0, pace: 0, paceDiff: 0, spentPct: 0, pacePct: 0, flags: [], everyday: [], bills: [] });
+    expect(m.week).toMatchObject({ start: '2027-02-22', end: '2027-02-28', daysLeft: 1, free: 0, spent: 0, total: 0 });
+    expect(Object.is(m.paceDiffRounded, -0)).toBe(false);
+    expect(goalsSummary(world({}), '2027-02-28')).toMatchObject({ savedTotal: 0, shortTotal: 0, monthlyTotal: 0 });
+  });
+
+  it('pace rounds to $10 the same way above and below pace', () => {
+    // pace on Dec 1 = budget/31. +$45 over → +$50; $45 under → −$50 (not −$40)
+    const s1 = world({ categories: [{ id: 'f', monthlyBudget: 31000 }], txns: [{ categoryId: 'f', amount: -5500 }] });
+    expect(monthSummary(s1, '2026-12-01').paceDiff).toBe(4500);
+    expect(monthSummary(s1, '2026-12-01').paceDiffRounded).toBe(5000);
+    const s3 = world({ categories: [{ id: 'f', monthlyBudget: 310000 }], txns: [{ categoryId: 'f', amount: -5500 }] }); // pace 10000
+    expect(monthSummary(s3, '2026-12-01').paceDiff).toBe(-4500);
+    expect(monthSummary(s3, '2026-12-01').paceDiffRounded).toBe(-5000);
+  });
+
+  it('a category flag never says 100% while there is money left', () => {
+    const s = world({ categories: [{ id: 'f', name: 'Food', monthlyBudget: 100000 }], txns: [{ categoryId: 'f', amount: -99600 }] });
+    expect(monthSummary(s, '2026-12-18').flags[0].text).toBe('Food is at 99% with 14 days left');
+    const exact = world({ categories: [{ id: 'f', name: 'Food', monthlyBudget: 100000 }], txns: [{ categoryId: 'f', amount: -100000 }] });
+    expect(monthSummary(exact, '2026-12-18').flags[0].text).toBe('Food is at 100% with 14 days left');
+  });
+
+  it('a corrupt budget (NaN) does not turn every total into NaN', () => {
+    const s = world({ categories: [{ id: 'f', monthlyBudget: 50000 }, { id: 'g', monthlyBudget: Number.NaN }, { id: 'b', group: 'bills', monthlyBudget: Number.NaN, dueDay: 1 }] });
+    const m = monthSummary(s, '2026-12-18');
+    expect(m.everydayBudget).toBe(50000);
+    expect(m.safeToSpend).toBe(50000);
+    expect(m.planned).toBe(50000);
+    expect(Number.isFinite(m.pace)).toBe(true);
+  });
+
+  it('net refunds: row pct and spent never go below zero on the bar', () => {
+    const s = world({ categories: [{ id: 'f', monthlyBudget: 10000 }], txns: [{ categoryId: 'f', amount: 2000 }] });
+    const row = monthSummary(s, '2026-12-18').everyday[0];
+    expect(row.spent).toBe(-2000); // spec: refunds reduce spent
+    expect(row.pct).toBe(0);
+  });
+
+  it('week at month end in February, and Sunday as the last day of a Monday week', () => {
+    const s = world({ categories: [{ id: 'f', monthlyBudget: 28000 }] });
+    expect(monthSummary(s, '2027-02-28').week).toMatchObject({ start: '2027-02-22', end: '2027-02-28', daysLeft: 1, index: 4 });
+    // Mon Mar 1 2027 starts a fresh week and month
+    expect(monthSummary(s, '2027-03-01').week).toMatchObject({ start: '2027-03-01', end: '2027-03-07', index: 1, daysLeft: 7 });
+    // Sun Mar 7: still week 1
+    expect(monthSummary(s, '2027-03-07').week).toMatchObject({ start: '2027-03-01', end: '2027-03-07', index: 1, daysLeft: 1 });
+    // Wed Mar 31: week Mar 29 .. Mar 31 (cut), week 5
+    expect(monthSummary(s, '2027-03-31').week).toMatchObject({ start: '2027-03-29', end: '2027-03-31', index: 5, daysLeft: 1 });
+    // leap day
+    expect(monthSummary(s, '2028-02-29')).toMatchObject({ daysLeft: 1, daysInMonth: 29 });
+  });
+
+  it('a pay-back counts towards its goal; a finished pay-back counts nowhere', () => {
+    const g = { id: 'e', name: 'Emergency fund', target: 900000, saved: 420000, targetMonth: '2027-12', monthly: 24000 };
+    const row = goalRow({ ...g, borrowed: { amount: 64000, monthly: 16000, reason: 'Car tires' } }, '2026-12-18');
+    expect(row).toMatchObject({ need: 40000, contribution: 40000, onTrack: true, short: 0 });
+    const done = goalRow({ ...g, borrowed: { amount: 0, monthly: 16000, reason: 'Car tires' } }, '2026-12-18');
+    expect(done).toMatchObject({ contribution: 24000, onTrack: false, short: 16000 });
+    const s = world({ monthlyPay: 100000, goals: [{ ...g, borrowed: { amount: 0, monthly: 16000, reason: 'x' } }] });
+    expect(monthSummary(s, '2026-12-18').pay.savings).toBe(24000);
+    expect(goalsSummary(s, '2026-12-18').monthlyTotal).toBe(24000);
+  });
+
+  it('goal pct stays within 0..1', () => {
+    expect(goalRow({ id: 'g', name: 'x', target: 1000, saved: -500, targetMonth: '2027-01', monthly: 0 }, '2026-12-18').pct).toBe(0);
+  });
+});
+
+describe('money: invariants over random worlds', () => {
+  const days = ['2026-12-01', '2026-12-18', '2026-12-31', '2027-02-28', '2028-02-29', '2027-03-07'];
+  it('safe to spend + spent == everyday budget (or over by), and the bar adds up', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const today = days[seed % days.length];
+      const s = randomWorld(seed, today);
+      const m = monthSummary(s, today);
+      expect(m.safeToSpend - m.overBy + m.everydaySpent).toBe(m.everydayBudget);
+      if (m.overBy === 0) expect(m.safeToSpend + m.everydaySpent).toBe(m.everydayBudget);
+      expect(m.safeToSpend).toBeGreaterThanOrEqual(0);
+      expect(m.spent).toBe(m.billsPaid + m.everydaySpent);
+      expect(m.planned).toBe(m.billsPlanned + m.everydayBudget);
+      expect(m.perDay * m.daysLeft).toBeLessThanOrEqual(m.safeToSpend);
+      expect(m.perDayWhole).toBeLessThanOrEqual(m.perDay);
+      expect(m.week.free).toBeLessThanOrEqual(m.safeToSpend);
+      expect(m.week.total).toBe(m.week.free + m.week.spent);
+      expect(m.week.daysLeft).toBeGreaterThanOrEqual(1);
+      expect(m.week.daysLeft).toBeLessThanOrEqual(Math.min(7, m.daysLeft));
+      expect(m.week.start <= today && today <= m.week.end).toBe(true);
+      const rows = m.everyday.reduce((a, r) => a + r.spent, 0);
+      expect(rows).toBe(m.everydaySpent);
+      expect(m.flags.length).toBeLessThanOrEqual(3);
+      expect(m.pay.monthlyPay - m.pay.bills - m.pay.everyday - m.pay.savings).toBe(m.pay.notPlanned);
+      for (const v of [m.pace, m.paceDiff, m.spentPct, m.pacePct, m.perDay]) expect(Number.isFinite(v)).toBe(true);
+    }
   });
 });

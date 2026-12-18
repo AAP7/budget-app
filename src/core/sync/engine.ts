@@ -281,6 +281,8 @@ async function verifyDevice(
       throw tamper(seq, 'is damaged');
     }
     if (!payload || !Array.isArray(payload.ops) || !payload.ops.every(isOp)) throw tamper(seq, 'is damaged');
+    // A device only ever uploads its own changes: an op claiming another author is not genuine.
+    if (payload.ops.some((op) => op.device !== device)) throw tamper(seq, 'holds changes from another device');
     for (const op of payload.ops) ops.push(op);
     const hash = await sha256Hex(bytes);
     last = {

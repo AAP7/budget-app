@@ -33,6 +33,13 @@ export interface Category {
   archived?: boolean;
   /** When a category is merged away, transactions resolve to this one. */
   mergedInto?: ID;
+  /** First month ('YYYY-MM') this category counts in the plan. Absent = always. */
+  startMonth?: YearMonth;
+  /**
+   * Last month ('YYYY-MM') this category counts in the plan, e.g. a purchase spread over
+   * 3 months. Absent = no end. See spread.ts `activeInMonth`.
+   */
+  endMonth?: YearMonth;
 }
 
 export interface Split {
@@ -93,6 +100,32 @@ export interface Settings {
   /** 1 = Monday. Weeks are cut off at month end. */
   weekStart: number;
   onboarded: boolean;
+  /**
+   * Saved CSV column mappings, keyed by the file layout's signature (import.ts `csvSignature`),
+   * so the next file from the same bank imports without asking again. Synced.
+   */
+  csvMappings?: Record<string, CsvColumnMapping>;
+}
+
+/**
+ * Column indices for a CSV (see import.ts, which re-exports this as CsvMapping).
+ * Either `amount` or `debit` + `credit`.
+ */
+export interface CsvColumnMapping {
+  date: number;
+  payee: number;
+  amount?: number;
+  debit?: number;
+  credit?: number;
+  account?: number;
+  /** Extra text column used for the payee when the payee column is empty. */
+  memo?: number;
+  /** First row is a header row. */
+  hasHeader: boolean;
+  /** Date order; detected from values when omitted. */
+  dateFormat?: 'ymd' | 'mdy' | 'dmy';
+  /** Flip signs (some cards export purchases as positive). */
+  negate?: boolean;
 }
 
 export interface State {
@@ -103,6 +136,11 @@ export interface State {
   rules: Record<ID, Rule>;
   plan: Plan;
   settings: Settings;
+  /**
+   * importKey → ids of deleted txns that carried it. Built by materialize (deleted rows are
+   * otherwise dropped), so a re-import never brings back a transaction the person deleted.
+   */
+  deletedImportKeys?: Record<string, ID[]>;
 }
 
 export type Entity = 'accounts' | 'categories' | 'txns' | 'goals' | 'rules' | 'plan' | 'settings';

@@ -28,7 +28,7 @@
 
   function status(r: (typeof g.goals)[number]) {
     if (r.done) return { text: 'Done', tone: 'green' };
-    if (r.onTrack) return { text: `${dollars(r.goal.monthly)}/mo · on track`, tone: 'green' };
+    if (r.onTrack) return { text: `${dollars(r.contribution)}/mo · on track`, tone: 'green' };
     return { text: `Needs ${dollars(r.need)}/mo · ${dollars(r.short)} short`, tone: 'amber' };
   }
 
@@ -74,6 +74,7 @@
     <span class="small soft">Saved so far</span>
     <div class="display big num" aria-live="polite">{dollars(g.savedTotal)}</div>
     <span class="small soft">{heroText}</span>
+    {#if g.savedByMonth.some((mo) => mo.amount > 0)}
     <div class="chart" role="img" aria-label={chartLabel}>
       {#each g.savedByMonth as mo (mo.month)}
         <div class="bar-col">
@@ -82,6 +83,7 @@
         </div>
       {/each}
     </div>
+    {/if}
   </section>
 
   {#if kept.length}
@@ -123,7 +125,7 @@
 
 <style>
   .head { display: flex; justify-content: space-between; align-items: center; }
-  .hero { background: var(--green); color: #fff; border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 6px; }
+  .hero { background: var(--green-bg); color: #fff; border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 6px; }
   .soft { color: #eef8f2; }
   .big { font-size: 44px; line-height: 1; }
   .chart { display: flex; align-items: flex-end; gap: 6px; height: 52px; margin-top: 8px; }
@@ -138,8 +140,9 @@
   .g-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .g-name { font-size: 16px; }
   .g-track { display: block; height: 8px; background: var(--track); border-radius: 99px; }
-  .g-fill { display: block; height: 8px; background: var(--green); border-radius: 99px; }
-  .g-bottom { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .g-fill { display: block; height: 8px; background: var(--green-bg); border-radius: 99px; }
+  .g-bottom { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: 13px; }
+  .g-bottom > span { white-space: nowrap; }
   .st { font-weight: 600; }
   .st.green { color: var(--green); }
   .st.amber { color: var(--amber); }
