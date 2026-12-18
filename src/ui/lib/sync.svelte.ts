@@ -1,0 +1,246 @@
+// Sync service: owns the GitHub settings (sealed with the data key) and the engine's
+// SyncLocalState (persisted in IndexedDB), runs sync rounds and exposes status to the UI.
+import type { Store } from '../../core/store';
+import { encryptJSON, decryptJSON, type EncRecord } from '../../core/crypto';
+import { GitHubTransport, GitHubError, type AccessCheck } from '../../core/sync/github';
+import type { Transport } from '../../core/sync/transport';
+import { syncOnce, setupSync, joinSync, emptySyncState, SyncAlarm, SyncSetupError, type SyncLocalState } from '../../core/sync/engine';
+import { kvGet, kvSet, kvDel } from './kv';
+
+export interface SyncConfig {
+  owner: string;
+  repo: string;
+  token: string;
+  deviceName: string;
+}
+
+interface SyncRecord {
+  config: SyncConfig;
+  local: SyncLocalState;
+  lastSyncAt: number | null;
+  devices: DeviceInfo[];
+  tokenExpiresAt?: number;
+}
+
+export interface DeviceInfo { id: string; name?: string; lastSeq: number; lastSeenAt: number }
+
+/** What the service needs from a transport (GitHubTransport in the app, a fake in tests). */
+export type SyncTransport = Transport & { checkAccess(): Promise<AccessCheck>; tokenExpiresAt?: Date };
+export type TransportFactory = (c: { owner: string; repo: string; token: string }) => SyncTransport;
+const githubFactory: TransportFactory = (c) => new GitHubTransport(c);
+
+const KEY = 'sync';
+const AAD = 'budget/ui/sync/v1';
+const AUTO_EVERY_MS = 5 * 60 * 1000;
+const AFTER_CHANGE_MS = 15 * 1000;
+
+export function guessDeviceName(): string {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android phone' : 'Android tablet';
+  if (/Windows/.test(ua)) return 'Windows PC';
+  if (/Mac/.test(ua)) return 'Mac';
+  if (/Linux/.test(ua)) return 'Linux computer';
+  return 'This device';
+}
+
+/** Turn any error from setup/sync into one plain sentence. */
+export function plainError(e: unknown): string {
+  if (e instanceof SyncAlarm || e instanceof SyncSetupError || e instanceof GitHubError) return e.message;
+  if (e instanceof Error && e.name === 'WrongSecret') return e.message;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return "You're offline. Sync will try again when you're back.";
+  return e instanceof Error ? e.message : 'Something went wrong.';
+}
+
+export class SyncService {
+  /** Swappable for tests. */
+  makeTransport: TransportFactory = githubFactory;
+
+  configured = $state(false);
+  syncing = $state(false);
+  lastSyncAt = $state<number | null>(null);
+  devices = $state.raw<DeviceInfo[]>([]);
+  error = $state<string | null>(null);
+  /** Rollback / tamper alarm: shown until the person deals with it. Sync pauses meanwhile. */
+  alarm = $state<string | null>(null);
+  tokenExpiresAt = $state<number | null>(null);
+  repoLabel = $state('');
+  deviceId = $state('');
+  deviceName = $state('');
+
+  #store: Store | null = null;
+  #key: CryptoKey | null = null;
+  #rec: SyncRecord | null = null;
+  #transport: SyncTransport | null = null;
+  #transportKey = '';
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #interval: ReturnType<typeof setInterval> | undefined;
+  #unsub: (() => void) | null = null;
+  #running: Promise<void> | null = null;
+
+  async attach(store: Store, key: CryptoKey) {
+    this.detach();
+    this.#store = store;
+    this.#key = key;
+    this.deviceId = store.deviceId;
+    this.deviceName = guessDeviceName();
+    const sealed = await kvGet<EncRecord>(KEY);
+    if (sealed) {
+      try {
+        this.#rec = await decryptJSON<SyncRecord>(key, sealed, AAD);
+      } catch {
+        this.#rec = null; // sealed with another key (e.g. after a restore): treat as not set up
+      }
+    }
+    this.#loadFromRec();
+    this.#unsub = store.subscribe(() => this.#scheduleSoon());
+    this.#interval = setInterval(() => void this.maybeAutoSync(), AUTO_EVERY_MS);
+    if (typeof window !== 'undefined') window.addEventListener('online', this.#onOnline);
+  }
+
+  detach() {
+    clearTimeout(this.#timer);
+    clearInterval(this.#interval);
+    this.#unsub?.();
+    this.#unsub = null;
+    if (typeof window !== 'undefined') window.removeEventListener('online', this.#onOnline);
+    this.#store = null;
+    this.#key = null;
+    this.#rec = null;
+    this.#transport = null;
+    this.#transportKey = '';
+    this.configured = false;
+    this.devices = [];
+    this.error = null;
+  }
+
+  #onOnline = () => void this.maybeAutoSync();
+
+  #loadFromRec() {
+    const r = this.#rec;
+    this.configured = !!r;
+    this.lastSyncAt = r?.lastSyncAt ?? null;
+    this.devices = r?.devices ?? [];
+    this.tokenExpiresAt = r?.tokenExpiresAt ?? null;
+    this.repoLabel = r ? `${r.config.owner}/${r.config.repo}` : '';
+    if (r?.config.deviceName) this.deviceName = r.config.deviceName;
+    // Keep the same transport between rounds (it caches the repo tree and ETag).
+    const tk = r ? `${r.config.owner}/${r.config.repo}/${r.config.token}` : '';
+    if (tk !== this.#transportKey) {
+      this.#transportKey = tk;
+      this.#transport = r ? this.makeTransport({ owner: r.config.owner, repo: r.config.repo, token: r.config.token }) : null;
+    }
+  }
+
+  async #save() {
+    if (!this.#key) return;
+    if (!this.#rec) { await kvDel(KEY); return; }
+    await kvSet(KEY, await encryptJSON(this.#key, this.#rec, AAD));
+  }
+
+  #scheduleSoon() {
+    if (!this.configured || this.alarm) return;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => void this.syncNow({ quiet: true }), AFTER_CHANGE_MS);
+  }
+
+  async maybeAutoSync() {
+    if (!this.configured || this.alarm || this.syncing) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (this.lastSyncAt && Date.now() - this.lastSyncAt < 60_000) return;
+    await this.syncNow({ quiet: true });
+  }
+
+  /** Run one sync round. Errors are kept in `error` / `alarm`; returns true on success. */
+  async syncNow(opts: { quiet?: boolean } = {}): Promise<boolean> {
+    if (!this.#store || !this.#key || !this.#rec || !this.#transport) return false;
+    if (this.#running) { await this.#running; return !this.error; }
+    const store = this.#store, key = this.#key, rec = this.#rec, transport = this.#transport;
+    let ok = false;
+    this.syncing = true;
+    this.#running = (async () => {
+      try {
+        const res = await syncOnce({
+          transport,
+          key,
+          deviceId: store.deviceId,
+          deviceName: rec.config.deviceName,
+          localState: rec.local,
+          getLocalOps: (since) => store.localOpsSince(since),
+          applyRemote: (ops) => store.applyRemote(ops),
+        });
+        rec.local = res.localState;
+        rec.lastSyncAt = Date.now();
+        rec.devices = res.devices;
+        if (transport.tokenExpiresAt) rec.tokenExpiresAt = transport.tokenExpiresAt.getTime();
+        await this.#save();
+        this.#loadFromRec();
+        this.error = null;
+        this.alarm = null;
+        ok = true;
+      } catch (e) {
+        if (e instanceof SyncAlarm) this.alarm = e.message;
+        else if (!(opts.quiet && e instanceof GitHubError && e.code === 'offline')) this.error = plainError(e);
+      } finally {
+        this.syncing = false;
+      }
+    })();
+    await this.#running;
+    this.#running = null;
+    return ok;
+  }
+
+  /** First device: check access, put the keyring in the repo, save settings, first sync. */
+  async setup(owner: string, repo: string, token: string, recoveryCode: string): Promise<void> {
+    if (!this.#store || !this.#key) throw new Error('Unlock first.');
+    const transport = this.makeTransport({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
+    const access = await transport.checkAccess();
+    if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
+    await setupSync(transport, this.#key, recoveryCode);
+    await this.saveConfig({ owner: owner.trim(), repo: repo.trim(), token: token.trim(), deviceName: this.deviceName || guessDeviceName() });
+    await this.syncNow();
+    if (this.error) throw new Error(this.error);
+  }
+
+  /** Store settings after a join (called once the store is open with the joined key). */
+  async saveConfig(config: SyncConfig, local: SyncLocalState = emptySyncState()) {
+    this.#rec = { config, local, lastSyncAt: null, devices: [] };
+    await this.#save();
+    this.#loadFromRec();
+  }
+
+  async rename(name: string) {
+    if (!this.#rec) return;
+    this.#rec.config.deviceName = name.trim().slice(0, 60) || guessDeviceName();
+    await this.#save();
+    this.#loadFromRec();
+  }
+
+  async disconnect() {
+    this.#rec = null;
+    this.alarm = null;
+    this.error = null;
+    await this.#save();
+    this.#loadFromRec();
+  }
+
+  /** Clear an alarm and forget what we had seen, so the next round re-verifies from scratch.
+   *  Only offered after the person has read the warning. */
+  async resetAfterAlarm() {
+    if (!this.#rec) return;
+    this.#rec.local = { ...this.#rec.local, seen: {} };
+    this.alarm = null;
+    await this.#save();
+  }
+}
+
+export const syncService = new SyncService();
+
+/** New device: fetch the keyring with the Recovery Kit code and return the data key. */
+export async function joinWithRepo(owner: string, repo: string, token: string, recoveryCode: string, factory: TransportFactory = githubFactory): Promise<CryptoKey> {
+  const transport = factory({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
+  const access = await transport.checkAccess();
+  if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
+  return joinSync(transport, recoveryCode);
+}

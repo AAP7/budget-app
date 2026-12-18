@@ -1,0 +1,121 @@
+// Shared data types. All money is integer cents (CAD by default).
+// Dates are local calendar dates 'YYYY-MM-DD'; months are 'YYYY-MM'.
+
+export type ID = string;
+export type Cents = number;
+export type ISODate = string;
+export type YearMonth = string;
+
+export type AccountKind = 'chequing' | 'savings' | 'credit' | 'cash';
+
+export interface Account {
+  id: ID;
+  name: string;
+  kind: AccountKind;
+  /** Balance on `balanceDate`, as the bank showed it. Credit cards: negative when you owe. */
+  openingBalance: Cents;
+  balanceDate: ISODate;
+  /** Last 4 digits shown in the UI, optional. */
+  last4?: string;
+  archived?: boolean;
+}
+
+export type CategoryGroup = 'bills' | 'everyday' | 'income' | 'savings' | 'transfer';
+
+export interface Category {
+  id: ID;
+  name: string;
+  group: CategoryGroup;
+  /** Planned per month. For bills: expected monthly amount. For everyday: budget. */
+  monthlyBudget: Cents;
+  /** Bills only: day of month it is due (1-31, clamped to month length). */
+  dueDay?: number;
+  archived?: boolean;
+  /** When a category is merged away, transactions resolve to this one. */
+  mergedInto?: ID;
+}
+
+export interface Split {
+  categoryId: ID;
+  amount: Cents;
+}
+
+export interface Txn {
+  id: ID;
+  date: ISODate;
+  /** Negative = money out, positive = money in. */
+  amount: Cents;
+  payee: string;
+  accountId: ID;
+  categoryId: ID | null;
+  /** false until the person confirms it in Review. Unreviewed still counts, under its guessed category. */
+  reviewed: boolean;
+  /** One-off purchases are excluded from category averages/suggestions, never from spending. */
+  oneOff?: boolean;
+  note?: string;
+  /** Deterministic key from the bank file, used to skip duplicates on re-import. */
+  importKey?: string;
+  splits?: Split[];
+  deleted?: boolean;
+}
+
+export interface Goal {
+  id: ID;
+  name: string;
+  target: Cents;
+  saved: Cents;
+  /** Month the goal should be reached. */
+  targetMonth: YearMonth;
+  /** Money planned for this goal each month. */
+  monthly: Cents;
+  /** Money borrowed out of this goal that is being paid back. */
+  borrowed?: { amount: Cents; monthly: Cents; reason: string };
+  archived?: boolean;
+}
+
+export interface Rule {
+  id: ID;
+  /** Case-insensitive substring of the payee. */
+  match: string;
+  categoryId: ID;
+}
+
+export interface Plan {
+  /** Expected take-home pay per month. */
+  monthlyPay: Cents;
+  /** Days of the month pay arrives, e.g. [15, 31] (31 = last day of month). */
+  payDays: number[];
+}
+
+export interface Settings {
+  currency: string; // 'CAD'
+  locale: string; // 'en-CA'
+  /** 1 = Monday. Weeks are cut off at month end. */
+  weekStart: number;
+  onboarded: boolean;
+}
+
+export interface State {
+  accounts: Record<ID, Account>;
+  categories: Record<ID, Category>;
+  txns: Record<ID, Txn>;
+  goals: Record<ID, Goal>;
+  rules: Record<ID, Rule>;
+  plan: Plan;
+  settings: Settings;
+}
+
+export type Entity = 'accounts' | 'categories' | 'txns' | 'goals' | 'rules' | 'plan' | 'settings';
+
+/**
+ * One change. Field-level last-writer-wins by `hlc` (hybrid logical clock string,
+ * lexically sortable), ties broken by `device`. `plan` and `settings` use id 'singleton'.
+ * `value` holds only the fields being changed. A delete is `{ deleted: true }`.
+ */
+export interface Op {
+  hlc: string;
+  device: string;
+  entity: Entity;
+  id: ID;
+  value: Record<string, unknown>;
+}
