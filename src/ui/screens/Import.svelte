@@ -8,10 +8,11 @@
   import { loadPrivacyWords, savePrivacyWords, parseWordsInput } from '../lib/privacyWords';
   import { accountBalances } from '../../core/money';
   import {
-    parseCSV, orientCardRows, mappingFor, rememberMapping, csvToRows, parseOFXDetailed, toTxns, planImport, commitImport,
+    orientCardRows, readBankFile, findColumns, mappingLooksRight, rememberMapping, csvToRows, parseOFXDetailed, toTxns, planImport, commitImport,
     removedText, cleanStoredTxns,
     type CsvMapping, type ImportRow, type ImportPlan, type DateFormat, type RemovedSummary,
   } from '../../core/import';
+  import { SheetFileError } from '../../core/xlsx';
 
   const accounts = $derived(accountBalances(app.state).map((a) => a.account));
   let accountId = $state('');
@@ -48,6 +49,8 @@
   let mapping = $state<CsvMapping | null>(null);
   /** The columns came from the mapping saved for this bank's file layout. */
   let usingSaved = $state(false);
+  /** Column matching is only shown when the file isn't clear, or the person asks for it. */
+  let showColumns = $state(false);
   let ofxRows = $state.raw<ImportRow[]>([]);
   let error = $state('');
   let plan = $state.raw<ImportPlan | null>(null);
@@ -87,28 +90,33 @@
     if (!f) return;
     if (f.size > 20 * 1024 * 1024) { error = 'That file is too big for a bank export.'; return; }
     // The file name is never shown or kept: bank file names can hold account numbers.
-    const isOfxName = /\.(ofx|qfx)$/i.test(f.name);
-    const text = await f.text();
-    (e.target as HTMLInputElement).value = '';
-    fileRead = true;
+    // Files are read by content: phones often hand over Excel (.xlsx) even for a saved CSV.
     try {
-      if (isOfxName || /<OFX>|OFXHEADER/i.test(text.slice(0, 2000))) {
-        ofxText = text;
+      const file = await readBankFile(new Uint8Array(await f.arrayBuffer()), f.name);
+      (e.target as HTMLInputElement).value = '';
+      fileRead = true;
+      if (file.kind === 'ofx') {
+        ofxText = file.text;
         parseOfx();
         kind = 'ofx';
         if (!ofxRows.length) error = 'No transactions found in that file.';
       } else {
-        const t = parseCSV(text).filter((r) => r.some((c) => c.trim() !== ''));
-        if (t.length < 1) { error = 'That file looks empty.'; return; }
-        table = t;
-        const found = mappingFor(app.state, t);
+        if (file.table.length < 1) { error = 'That file looks empty.'; return; }
+        const found = findColumns(app.state, file);
+        table = found.table;
         mapping = found.mapping;
         usingSaved = found.saved;
+        showColumns = !mappingLooksRight(found.table, found.mapping, csvToRows(found.table, found.mapping, { ownerWords }));
+        // A card file goes to a card account, a bank file to a bank account.
+        const isCard = app.state.accounts[accountId]?.kind === 'credit';
+        const other = found.layout && accounts.find((a) => (a.kind === 'credit') === (found.layout === 'card'));
+        if (other && isCard !== (found.layout === 'card')) accountId = other.id;
         kind = 'csv';
       }
-    } catch {
-      // Never echo parser messages: they could quote the file's contents.
-      error = "Couldn't read that file.";
+    } catch (err) {
+      fileRead = true;
+      // Only our own plain messages are shown; never a parser's, which could quote the file.
+      error = err instanceof SheetFileError ? err.message : "Couldn't read that file.";
     }
   }
 
@@ -167,7 +175,7 @@
 
 <div class="screen">
   <TopBar title="Import" back="/settings" />
-  <p class="small muted2">Download a CSV, OFX or QFX file from your bank's website and pick it here. It's read on this device only; nothing is uploaded.</p>
+  <p class="small muted2">Download a CSV, Excel, OFX or QFX file from your bank's website and pick it here. It's read on this device only; nothing is uploaded.</p>
   <p class="small muted2">Only the date, the amount and a cleaned description are kept. Card and account numbers, balances, names in e-transfers, emails, phone numbers and reference codes are taken out before anything is saved.</p>
 
   <section class="card stack">
@@ -177,7 +185,7 @@
       </select>
     </label>
     <label class="field"><span>Bank file</span>
-      <input type="file" accept=".csv,.ofx,.qfx,text/csv,application/x-ofx" onchange={pick} class="file" />
+      <input type="file" accept=".csv,.xlsx,.xls,.numbers,.txt,.ofx,.qfx,text/csv,text/plain,application/x-ofx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onchange={pick} class="file" />
     </label>
     {#if fileRead && kind}<p class="xs muted">File read · {rows.length} {rows.length === 1 ? 'row' : 'rows'}</p>{/if}
   </section>
@@ -193,7 +201,7 @@
     </div>
   </section>
 
-  {#if kind === 'csv' && mapping}
+  {#if kind === 'csv' && mapping && showColumns}
     <section class="card stack" aria-label="Columns">
       <h2 class="h2">Which column is which?</h2>
       {#if usingSaved}<p class="xs muted">Using the columns you picked last time for this kind of file.</p>{/if}
@@ -272,6 +280,7 @@
         </div>
       {/each}
       {#if rows.length > 5}<p class="xs muted">and {rows.length - 5} more</p>{/if}
+      {#if kind === 'csv' && !showColumns}<button type="button" class="link-btn xs cols-link" onclick={() => (showColumns = true)}>Columns look wrong?</button>{/if}
     </section>
   {/if}
 
@@ -301,6 +310,7 @@
   .p-date { width: 48px; flex: none; }
   .p-payee { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .removed { padding: 8px 0; }
+  .cols-link { align-self: flex-start; }
   .row-end { display: flex; gap: 10px; align-items: center; justify-content: flex-end; }
   .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
   .s { display: flex; flex-direction: column; gap: 2px; }

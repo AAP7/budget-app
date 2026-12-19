@@ -5,6 +5,7 @@ import { guessCategory, normalizePayee } from './rules';
 import { describeRemoved, guardText, guardTyped, scrubDescription, scrubDetailed, type RemovedCounts } from './privacy';
 import type { Cents, CsvColumnMapping, ID, ISODate, State, Txn } from './types';
 import type { Store } from './store';
+import { MSG, SheetFileError, readXlsx, serialToISO, sniff } from './xlsx';
 
 // ------------------------------------------------------------------ CSV
 
@@ -78,11 +79,11 @@ export type CsvMapping = CsvColumnMapping & { status?: number; direction?: numbe
 
 type HintKey = 'date' | 'payee' | 'amount' | 'debit' | 'credit' | 'memo' | 'status' | 'direction';
 const HEADER_HINTS: Record<HintKey, RegExp> = {
-  date: /^(transaction |trans\.? |posted |posting )?date|^date/i,
-  payee: /payee|^description$|^transaction description$|merchant|^name$|^details$|narrative|^transaction$|^description\b/i,
+  date: /^(transaction |trans\.? |posted |posting |value |booking |effective )?date|^date|^posted$/i,
+  payee: /payee|^description$|^transaction description$|merchant|^name$|^details$|^transaction details$|^particulars$|narrative|^transaction$|^description\b/i,
   amount: /^(cad |transaction )?amount|^amount|^value$|^cad\$?$/i,
-  debit: /^debit$|debit amount|withdraw|money out|paid out|^out$/i,
-  credit: /^credit$|credit amount|deposit|money in|paid in|^in$/i,
+  debit: /^debits?$|debit amount|withdraw|money out|paid out|^out$/i,
+  credit: /^credits?$|credit amount|deposit|money in|paid in|^in$/i,
   memo: /sub-?\s?description|^description 2$|^memo$|^details 2$|^extended description$/i,
   status: /^(transaction )?status$|^state$/i,
   direction: /type of transaction|^transaction type$|^type$|^dr\/cr$|^cr\/dr$|^debit\/credit$|^credit\/debit$/i,
@@ -90,8 +91,9 @@ const HEADER_HINTS: Record<HintKey, RegExp> = {
 
 /** Guess which column is which from header names (and whether row 0 is a header at all). */
 export function guessMapping(headers: string[]): CsvMapping {
+  const names = headers.map(normHeader);
   const find = (key: HintKey, taken: Set<number>) => {
-    const i = headers.findIndex((h, idx) => !taken.has(idx) && HEADER_HINTS[key].test(h.trim()));
+    const i = names.findIndex((h, idx) => !taken.has(idx) && HEADER_HINTS[key].test(h));
     if (i >= 0) taken.add(i);
     return i;
   };
@@ -123,6 +125,77 @@ export function guessMapping(headers: string[]): CsvMapping {
   if (status >= 0) m.status = status;
   if (direction >= 0 && m.amount !== undefined) m.direction = direction;
   return m;
+}
+
+/** A header cell made comparable: lowercase, one space, no BOM, underscores and NBSPs as spaces. */
+export function normHeader(h: string): string {
+  return String(h ?? '')
+    .replace(/^\ufeff/, '')
+    .replace(/[_\s\u00a0]+/g, ' ')
+    .replace(/\s*([/-])\s*/g, '$1')
+    .trim()
+    .toLowerCase();
+}
+
+/** How strongly a row looks like column names: distinct kinds of column it names (0 to 3). */
+function headerScore(row: string[]): number {
+  const names = row.map(normHeader);
+  const any = (k: HintKey) => names.some((h) => HEADER_HINTS[k].test(h));
+  return (any('date') ? 1 : 0) + (any('payee') ? 1 : 0) + (any('amount') || any('debit') || any('credit') ? 1 : 0);
+}
+
+/**
+ * Index of the header row: some exports put a title, an account line or blank cells above the
+ * column names. Looks at the first 15 rows for one naming a date, a description and an amount;
+ * falls back to row 0 (which may itself be data, for headerless files).
+ */
+export function findHeaderRow(table: string[][]): number {
+  const n = Math.min(table.length, 15);
+  for (let i = 0; i < n; i++) if (headerScore(table[i]) === 3) return i;
+  return 0;
+}
+
+/**
+ * What kind of account a file is from, from its column names. A card number or a status column
+ * without a balance means a credit card (Scotiabank card exports); a balance means a bank account.
+ */
+export function layoutKind(headers: string[]): 'card' | 'bank' | null {
+  const names = headers.map(normHeader);
+  const has = (re: RegExp) => names.some((h) => re.test(h));
+  const balance = has(/^(running )?balance$|^bal$/);
+  if (has(/card ?(number|no|#)|^associated card/)) return 'card';
+  if (balance) return 'bank';
+  if (has(HEADER_HINTS.status)) return 'card';
+  return null;
+}
+
+/**
+ * True when a mapping clearly fits the file, so no column matching needs to be shown: the file
+ * has column names, date, description and amount are all found, and nearly every row reads.
+ */
+export function mappingLooksRight(table: string[][], m: CsvMapping, r: CsvRowsResult): boolean {
+  if (!m.hasHeader || m.date < 0 || m.payee < 0) return false;
+  if (!((m.amount ?? -1) >= 0 || ((m.debit ?? -1) >= 0 && (m.credit ?? -1) >= 0))) return false;
+  const body = Math.max(0, table.length - 1);
+  if (!r.rows.length) return false;
+  return r.errors.length <= Math.floor(body * 0.05);
+}
+
+/**
+ * Excel date cells that came through as serial day numbers (no date style in the file) in the
+ * date column become ISO dates. Only whole numbers in a plausible range (1954 to 2119) change.
+ */
+export function fixSerialDates(table: string[][], dateCol: number, date1904: boolean, hasHeader = true): string[][] {
+  if (dateCol < 0) return table;
+  return table.map((r, i) => {
+    const v = (r[dateCol] ?? '').trim();
+    if ((i === 0 && hasHeader) || !/^\d{5}(\.\d+)?$/.test(v) || +v < 20000 || +v > 80000) return r;
+    const d = serialToISO(+v, date1904);
+    if (!d) return r;
+    const copy = r.slice();
+    copy[dateCol] = d;
+    return copy;
+  });
 }
 
 /**
@@ -233,6 +306,58 @@ export async function rememberMapping(store: Store, table: string[][], mapping: 
   const keys = Object.keys(all);
   for (const k of keys.slice(0, Math.max(0, keys.length - 30))) delete all[k];
   await store.setSettings({ csvMappings: all });
+}
+
+// ------------------------------------------------------------------ reading a picked file
+
+export type BankFile = { kind: 'ofx'; text: string } | { kind: 'csv'; table: string[][]; excel: boolean; date1904: boolean };
+
+/** Bytes as text: UTF-8 (BOM or not), UTF-16 with a BOM (Excel "Unicode text"), else Windows-1252. */
+export function decodeText(b: Uint8Array): string {
+  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b.subarray(2));
+  if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder('utf-16be').decode(b.subarray(2));
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/^\ufeff/, '');
+  } catch {
+    return new TextDecoder('windows-1252').decode(b);
+  }
+}
+
+/**
+ * Read a picked bank file by its content, never its name alone: phones often hand over an
+ * Excel file (.xlsx) even when it was saved as CSV. Throws SheetFileError with a plain message
+ * for old .xls, Numbers, password-protected, damaged or oversized files.
+ */
+export async function readBankFile(bytes: Uint8Array, name = ''): Promise<BankFile> {
+  const k = sniff(bytes);
+  if (k === 'ole') throw new SheetFileError(MSG.xls);
+  if (k === 'zip') {
+    const r = await readXlsx(bytes);
+    return { kind: 'csv', table: r.rows, excel: true, date1904: r.date1904 };
+  }
+  const text = decodeText(bytes);
+  if (/\.(ofx|qfx)$/i.test(name) || /<OFX>|OFXHEADER/i.test(text.slice(0, 2000))) return { kind: 'ofx', text };
+  // Some other binary file (a photo, a PDF): don't show its bytes as column names.
+  if (/[\u0000-\u0008\u000e-\u001a]/.test(text.slice(0, 4096)) || /^%PDF/.test(text)) throw new SheetFileError(MSG.damaged);
+  return { kind: 'csv', table: parseCSV(text).filter((r) => r.some((c) => c.trim() !== '')), excel: false, date1904: false };
+}
+
+export interface ColumnsFound {
+  /** The table from its header row on (title rows above it dropped). */
+  table: string[][];
+  mapping: CsvMapping;
+  /** The columns came from the mapping saved for this file layout. */
+  saved: boolean;
+  /** 'card' or 'bank' when the column names say which kind of account the file is from. */
+  layout: 'card' | 'bank' | null;
+}
+
+/** Find the header row, the columns (saved or guessed) and fix Excel serial dates. */
+export function findColumns(s: State, file: { table: string[][]; excel: boolean; date1904: boolean }): ColumnsFound {
+  let table = file.table.slice(findHeaderRow(file.table));
+  const found = mappingFor(s, table);
+  if (file.excel) table = fixSerialDates(table, found.mapping.date, file.date1904, found.mapping.hasHeader);
+  return { table, mapping: found.mapping, saved: found.saved, layout: found.mapping.hasHeader ? layoutKind(table[0] ?? []) : null };
 }
 
 // ------------------------------------------------------------------ values

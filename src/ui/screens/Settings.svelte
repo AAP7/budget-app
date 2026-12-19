@@ -277,7 +277,7 @@
   </details>
 
   <section class="card list">
-    <a href={href('/import')} class="row"><span class="grow h2">Import a bank file <span class="muted xs nb">CSV, OFX, QFX</span></span><Icon name="chevron" size={16} stroke="#59616A" /></a>
+    <a href={href('/import')} class="row"><span class="grow h2">Import a bank file <span class="muted xs nb">CSV, Excel, OFX</span></span><Icon name="chevron" size={16} stroke="#59616A" /></a>
     <a href={href('/sync')} class="row"><span class="grow h2">Sync and security</span><Icon name="chevron" size={16} stroke="#59616A" /></a>
   </section>
 
