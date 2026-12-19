@@ -103,11 +103,18 @@
   }
 
   // ---- join answers
-  let owner = $state('');
-  let repo = $state('');
-  let token = $state('');
+  // Coming from Sync's "use the budget in this repo": go straight to joining it.
+  const prefill = app.joinPrefill;
+  app.joinPrefill = null;
+  let owner = $state(prefill?.owner ?? '');
+  let repo = $state(prefill?.repo ?? '');
+  let token = $state(prefill?.token ?? '');
   let joinCode = $state('');
   let joinedKey: CryptoKey | null = null;
+  if (prefill) {
+    path = 'join';
+    step = 'join';
+  }
 
   // ---- PIN + kit
   let pin = $state('');

@@ -81,8 +81,11 @@ export class SyncAlarm extends Error {
 
 /** The repo already holds a budget locked with a different key. */
 export class SyncSetupError extends Error {
-  constructor(message: string) {
+  /** The repo already holds a budget from another device: this device could join it instead. */
+  readonly otherBudget: boolean;
+  constructor(message: string, otherBudget = false) {
     super(message);
+    this.otherBudget = otherBudget;
     this.name = 'SyncSetupError';
   }
 }
@@ -115,12 +118,14 @@ export async function setupSync(transport: Transport, dek: CryptoKey, recoveryCo
     } catch (e) {
       if (e instanceof WrongSecret && e.reason === 'typo') throw e;
       throw new SyncSetupError(
-        'This repo already holds a budget locked with a different Recovery Kit. To join it, choose "Add this device" and use that Recovery Kit, or pick an empty repo.',
+        'This repo already holds a budget from another device, locked with a different Recovery Kit.',
+        true,
       );
     }
     if (!(await sameKey(theirs, dek))) {
       throw new SyncSetupError(
-        'This repo already holds a different budget. To join it, choose "Add this device", or pick an empty repo.',
+        'This repo already holds a different budget, from another device.',
+        true,
       );
     }
     return { created: false };
