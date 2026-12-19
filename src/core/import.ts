@@ -579,7 +579,8 @@ export function csvToRows(table: string[][], mapping: CsvMapping, opts: ImportOp
     const main = cell(r, mapping.payee);
     const extra = cell(r, mapping.memo);
     // An e-transfer row's payee is a person's name (Wealthsimple puts it in its own column): never read it.
-    const text = /e-?\s?transfer|interac/i.test(kind) ? `E-transfer ${amount > 0 ? 'received' : 'sent'}`
+    const p2p = /\be[\s-]?transfers?\b|\binterac\s+e\b|^(p2p|send money|email money transfer)$/i.test(kind.replace(/_/g, ' ').trim());
+    const text = p2p ? `E-transfer ${amount > 0 ? 'received' : 'sent'}`
       : extra && extra !== main ? `${main} ${extra}` : main;
     rows.push({ date, amount, payee: scrubRow(text, amount, opts.ownerWords, removed.rows) });
   });

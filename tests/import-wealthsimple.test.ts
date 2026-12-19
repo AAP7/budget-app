@@ -28,6 +28,8 @@ describe('Wealthsimple files', () => {
       { date: '2026-11-04', amount: 5000, payee: 'E-transfer received' },
     ]);
     expect(r.removed.pending).toBe(1);
+    const more = read('date,type,payee,amount\n2026-11-06,E_TRANSFER,Jane Doe,-20.00\n2026-11-07,P2P,John Roe,-5.00\n2026-11-08,INTERAC,Fake Grocer,-30.00\n');
+    expect(more.rows.map((x) => x.payee)).toEqual(['E-transfer sent', 'E-transfer sent', 'Fake Grocer']);
     expect(JSON.stringify(r.rows)).not.toMatch(/jane|doe|WK1234|lunch/i);
     expect(r.removed.columns).toContain('account numbers');
   });

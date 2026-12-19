@@ -189,7 +189,12 @@ class AppSession {
   async replaceWithRepo(prefill: { owner: string; repo: string; token: string }) {
     // Set first: the welcome screen reads it as soon as wipe() shows it.
     this.joinPrefill = prefill;
-    await this.wipe();
+    try {
+      await this.wipe();
+    } catch (e) {
+      this.joinPrefill = null;
+      throw e;
+    }
   }
 }
 
