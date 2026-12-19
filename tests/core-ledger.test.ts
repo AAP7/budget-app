@@ -400,6 +400,7 @@ describe('bank files first, then Ledger', () => {
     await store.patch('txns', shell.id, { categoryId: 'car', reviewed: true });
 
     const p = await planLedgerImport(store.state(), parse(), opts({ transactions: true, accountMap: { 'bk-4821': 'chq' } }));
+    expect(p.txns.fill).toBe(3);
     const res = await commitLedgerImport(store, p);
     const s = store.state();
     const cat = (id: string | null | undefined) => (id ? s.categories[id]?.name : null);
@@ -417,6 +418,8 @@ describe('bank files first, then Ledger', () => {
     expect(res.guessed).toBe(1);
     // No bank row came in twice.
     expect(rows.filter((x) => x.amount === -150000)).toHaveLength(1);
+    // Planning again: nothing left to sort.
+    expect((await planLedgerImport(store.state(), parse(), opts({ transactions: true, accountMap: { 'bk-4821': 'chq' } }))).txns.fill).toBe(0);
     store.close();
   });
 });

@@ -188,7 +188,7 @@
       <section class="card next">
         <div class="next-head">
           <h2 class="h2">Up next</h2>
-          {#if rest.length > 4}<span class="small muted">+{rest.length - 4} more · guessed for you</span>{/if}
+          {#if rest.length > 4}<span class="small muted">+{rest.length - 4} more{guessedCount ? ' · guessed for you' : ''}</span>{/if}
         </div>
         {#each rest.slice(0, 4) as t (t.id)}
           {@const name = catName(t)}
