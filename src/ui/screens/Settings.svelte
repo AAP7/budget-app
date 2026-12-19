@@ -4,6 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import PayScheduleFields from '../components/PayScheduleFields.svelte';
   import { formFromPlan, planPatchFromForm } from '../lib/payForm';
+  import { detectPay, payMatchesPlan, payWords, planFromDetection } from '../../core/autofill';
   import { app, store } from '../session.svelte';
   import { router, href } from '../router.svelte';
   import { toast } from '../toast.svelte';
@@ -28,6 +29,15 @@
     await store().patch('plan', 'singleton', r.patch);
     payForm = formFromPlan(app.state.plan, app.today);
     toast.show('Pay saved.');
+  }
+  // What the bank history shows, offered when it differs from the saved pay. Fills the form only.
+  const bankPay = $derived(detectPay(app.state, app.today));
+  let bankUsed = $state(false);
+  const bankHint = $derived(bankPay && !bankUsed && !payMatchesPlan(bankPay, app.state.plan) ? payWords(bankPay, app.state.settings.currency || 'CAD', app.state.settings.locale || 'en-CA') : '');
+  function useBankPay() {
+    if (!bankPay) return;
+    payForm = formFromPlan(planFromDetection(bankPay), app.today);
+    bankUsed = true;
   }
 
   // ---- categories
@@ -173,6 +183,7 @@
   <details class="card sec" open={section === 'plan'}>
     <summary class="h2">Pay</summary>
     <form class="stack" onsubmit={savePlan}>
+      {#if bankHint}<p class="small muted2 bank-hint">Your bank history shows {bankHint}. <button type="button" class="link-btn small" onclick={useBankPay}>Use it</button></p>{/if}
       <PayScheduleFields bind:form={payForm} today={app.today} />
       <p class="error" role="alert">{payError}</p>
       <button class="btn dark" type="submit">Save pay</button>
@@ -343,6 +354,9 @@
 </div>
 
 <style>
+  .bank-hint { margin: 0; line-height: 1.45; }
+  /* Inline link with a full-size tap area that doesn't stretch the line. */
+  .bank-hint .link-btn { min-height: 0; padding: 12px 4px; margin: -12px 0; }
   .sec { padding: 0 14px; }
   .sec summary { min-height: 52px; display: flex; align-items: center; cursor: pointer; list-style: none; }
   .sec summary::-webkit-details-marker { display: none; }

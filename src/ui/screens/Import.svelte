@@ -5,6 +5,7 @@
   import { toast } from '../toast.svelte';
   import { money, date } from '../lib/fmt';
   import { setImportInfo } from '../lib/importInfo';
+  import { applyAutofill } from '../lib/autofill';
   import { loadPrivacyWords, savePrivacyWords, parseWordsInput } from '../lib/privacyWords';
   import { accountBalances } from '../../core/money';
   import {
@@ -153,7 +154,9 @@
       }
       const newest = rows.reduce((d, r) => (r.date > d ? r.date : d), '');
       await setImportInfo({ date: newest || app.today, added: res.added, duplicates: plan.duplicates.length, matched: res.merged });
-      toast.show(`Imported ${res.added} new${res.merged ? `, matched ${res.merged}` : ''}.`);
+      // Pay and $0 budgets the bank history shows; never lets a failure undo the import.
+      const filled = await applyAutofill(store(), app.today).catch(() => '');
+      toast.show(`Imported ${res.added} new${res.merged ? `, matched ${res.merged}` : ''}.${filled ? ` ${filled}` : ''}`, undefined, filled ? 8000 : 5000);
       go(res.added ? '/review' : '/');
       ofxText = '';
       table = [];
