@@ -710,6 +710,12 @@ describe('review fixes', () => {
   it('short rule words only match whole words here, not inside other words', async () => {
     expect(ruleTextMatches('bus', 'metro bus pass', 'metro bus pass')).toBe(true);
     expect(ruleTextMatches('bus', 'business lunch', 'business lunch')).toBe(false);
+    // A store number glued on is still a boundary; a letter glued on is not.
+    expect(ruleTextMatches('esso', 'esso1234 toronto', 'toronto')).toBe(true);
+    expect(ruleTextMatches('iga', 'iga8012', '')).toBe(true);
+    expect(ruleTextMatches('uber', 'uber* eats', 'uber eats')).toBe(true);
+    expect(ruleTextMatches('7', 'store 7a', 'store')).toBe(true);
+    expect(ruleTextMatches('7', 'store 17', 'store')).toBe(false);
     expect(ruleTextMatches('uber', 'ubereats', 'ubereats')).toBe(false);
     expect(ruleTextMatches('grocer', 'corner grocery', 'corner grocery')).toBe(true);
     const s = world({ categories: [{ id: 'tr', name: 'Transport', group: 'everyday' }] });

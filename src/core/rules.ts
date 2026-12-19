@@ -50,18 +50,22 @@ export interface CategoryGuess {
 }
 
 const SHORT_WORD = /^[\p{L}\p{N}]{1,4}$/u;
-const WORD_CHAR = /[\p{L}\p{N}]/u;
+const LETTER = /\p{L}/u;
+const DIGIT = /\p{N}/u;
+/** Two characters join into one word: letter next to letter, or digit next to digit. */
+const joins = (a: string, b: string) => (LETTER.test(a) && LETTER.test(b)) || (DIGIT.test(a) && DIGIT.test(b));
 
 /**
  * Does rule text `match` (trimmed, lowercase) catch a payee? A substring of the payee, or whole
  * normalized words, so "Tim Hortons" catches "TIM HORTONS #1234". A short word (4 letters or
- * digits or fewer) only matches a whole word: "bus" catches "Metro Bus" but not "Business".
+ * digits or fewer) only matches a whole word: "bus" catches "Metro Bus" but not "Business", and
+ * a store number glued on doesn't count, so "esso" still catches "ESSO1234".
  */
 export function ruleTextMatches(match: string, payeeLower: string, norm: string, matchNorm?: string): boolean {
   if (!match) return false;
   if (SHORT_WORD.test(match)) {
     for (let i = payeeLower.indexOf(match); i >= 0; i = payeeLower.indexOf(match, i + 1)) {
-      if (!WORD_CHAR.test(payeeLower[i - 1] ?? '') && !WORD_CHAR.test(payeeLower[i + match.length] ?? '')) return true;
+      if (!joins(payeeLower[i - 1] ?? '', match[0]) && !joins(payeeLower[i + match.length] ?? '', match[match.length - 1])) return true;
     }
   } else if (payeeLower.includes(match)) return true;
   const nm = matchNorm ?? normalizePayee(match);

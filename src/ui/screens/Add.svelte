@@ -1,5 +1,6 @@
 <script lang="ts">
   import Keypad from '../components/Keypad.svelte';
+  import { isISODate } from '../../core/dates';
   import { app, store } from '../session.svelte';
   import { router, go, href, backPath } from '../router.svelte';
   import { toast } from '../toast.svelte';
@@ -43,6 +44,8 @@
   let accountId = $state(orig?.accountId ?? '');
   $effect(() => {
     // Default: the account used most recently for spending, else the first.
+    // An edited transaction keeps its own account, even one that's gone.
+    if (editing && accountId === orig?.accountId) return;
     if (!accountId || !app.state.accounts[accountId]) accountId = defaultSpendAccount(app.state) ?? '';
   });
   const acct = $derived(app.state.accounts[accountId]);
@@ -251,7 +254,7 @@
       {:else if kind === 'spent'}
         <a href={checkHref} class="check" aria-disabled={!cents} tabindex={cents ? undefined : -1}>Just check</a>
       {/if}
-      <button type="button" class="save" onclick={save} disabled={busy || !cents || !accountId}>
+      <button type="button" class="save" onclick={save} disabled={busy || !cents || !accountId || !isISODate(txnDate)}>
         {editing ? 'Save' : `Add ${amountText}`}
       </button>
     </div>
