@@ -32,7 +32,7 @@
   const rest = $derived(queue.slice(1));
   const total = $derived(queue.length + doneCount);
 
-  const guess = $derived(current ? guessCategory(app.state, current.payee) : null);
+  const guess = $derived(current ? guessCategory(app.state, current.payee, current.accountId, current.amount) : null);
   /** What the app suggested for the current txn (its stored category, else the guess). */
   const suggested = $derived(current ? (resolveCategory(app.state, current.categoryId)?.id ?? guess?.categoryId ?? null) : null);
   let pick = $state<string | null>(null);

@@ -348,6 +348,23 @@ export interface ImportRow {
   payee: string;
 }
 
+/**
+ * Card files with the signs the wrong way round. In this app money out is negative on every
+ * account, so a card purchase must be negative and a card payment positive. Some banks export
+ * card files the other way (purchases positive). When the file had no Debit/Credit column to set
+ * the sign, look at it: if its payments are mostly negative, or (with no payments in it) almost
+ * every row is positive, flip every amount. Same check the owner's Ledger app used.
+ */
+export function orientCardRows(rows: ImportRow[], opts: { isCard: boolean; signSetByColumn: boolean }): { rows: ImportRow[]; flipped: boolean } {
+  if (!opts.isCard || opts.signSetByColumn || rows.length < 2) return { rows, flipped: false };
+  const isPayment = (r: ImportRow) => /payment|paiement|thank you|merci/i.test(r.payee);
+  const share = (list: ImportRow[], f: (r: ImportRow) => boolean) => (list.length ? list.filter(f).length / list.length : 0);
+  const payments = rows.filter(isPayment);
+  const flip =
+    payments.length >= 2 ? share(payments, (r) => r.amount < 0) >= 0.8 : rows.length >= 3 && share(rows.filter((r) => r.amount !== 0), (r) => r.amount > 0) >= 0.8;
+  return flip ? { rows: rows.map((r) => ({ ...r, amount: r.amount === 0 ? 0 : -r.amount })), flipped: true } : { rows, flipped: false };
+}
+
 export interface ImportOptions {
   /** The owner's words to always remove (names…). */
   ownerWords?: readonly string[];
@@ -633,7 +650,7 @@ export function planImport(s: State, txns: Txn[]): ImportPlan {
       plan.matched.push({ incoming: t, existing: candidate, merged: { ...candidate, importKey: t.importKey } });
       continue;
     }
-    const guess = t.categoryId ? null : guessCategory(s, t.payee);
+    const guess = t.categoryId ? null : guessCategory(s, t.payee, t.accountId, t.amount);
     plan.fresh.push(guess ? { ...t, categoryId: guess.categoryId } : t);
   }
   return plan;

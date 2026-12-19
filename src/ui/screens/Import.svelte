@@ -8,7 +8,7 @@
   import { loadPrivacyWords, savePrivacyWords, parseWordsInput } from '../lib/privacyWords';
   import { accountBalances } from '../../core/money';
   import {
-    parseCSV, mappingFor, rememberMapping, csvToRows, parseOFXDetailed, toTxns, planImport, commitImport,
+    parseCSV, orientCardRows, mappingFor, rememberMapping, csvToRows, parseOFXDetailed, toTxns, planImport, commitImport,
     removedText, cleanStoredTxns,
     type CsvMapping, type ImportRow, type ImportPlan, type DateFormat, type RemovedSummary,
   } from '../../core/import';
@@ -58,7 +58,14 @@
   const mask = (v: string) => v.replace(/\p{Nd}(?:[\s.\-/]?\p{Nd}){3,}/gu, '••••').replace(/\S+@\S+/g, '•••@•••').slice(0, 16);
   const colNames = $derived(headers.map((h, i) => (mapping?.hasHeader ? mask(h) || `Column ${i + 1}` : `Column ${i + 1} (${mask(h)})`)));
   const csv = $derived(kind === 'csv' && mapping ? csvToRows(table, mapping, { ownerWords }) : null);
-  const rows = $derived<ImportRow[]>(kind === 'ofx' ? ofxRows : (csv?.rows ?? []));
+  // Card CSVs whose signs come the wrong way round are flipped so purchases count as spending.
+  const oriented = $derived(
+    orientCardRows(kind === 'ofx' ? ofxRows : (csv?.rows ?? []), {
+      isCard: kind === 'csv' && app.state.accounts[accountId]?.kind === 'credit',
+      signSetByColumn: !!mapping && ((mapping.direction ?? -1) >= 0 || ((mapping.debit ?? -1) >= 0 && (mapping.credit ?? -1) >= 0)),
+    }),
+  );
+  const rows = $derived<ImportRow[]>(oriented.rows);
   const removed = $derived<RemovedSummary | null>(kind === 'ofx' ? ofxRemoved : (csv?.removed ?? null));
   const removedLine = $derived(removed ? removedText(removed) : '');
 
@@ -253,6 +260,7 @@
       <h2 class="h2">Preview</h2>
       <p class="small removed" role="status">
         {#if removedLine}Removed from this file: {removedLine}.{:else}Nothing personal found to remove.{/if}
+        {#if oriented.flipped} This card file had purchases as positive amounts, so they were flipped to count as spending.{/if}
         {#if removed?.pending} {removed.pending} pending {removed.pending === 1 ? 'row' : 'rows'} skipped (they'll come in once posted).{/if}
       </p>
       <p class="xs muted">This is exactly what will be saved:</p>

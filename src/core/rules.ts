@@ -46,7 +46,7 @@ export interface CategoryGuess {
   categoryId: ID | null;
   /** "Your rule", "Same as your last 3 visits", "Same as your last visit", or "Pick one". */
   reason: string;
-  source: 'rule' | 'history' | 'none';
+  source: 'rule' | 'history' | 'builtin' | 'none';
 }
 
 function ruleMatches(rule: Rule, payee: string, norm: string): boolean {
@@ -101,7 +101,54 @@ function payeeHistory(s: State): Map<string, PayeeVisit[]> {
   return idx;
 }
 
-export function guessCategory(s: State, payee: string): CategoryGuess {
+/**
+ * Built-in rules (from the owner's earlier Ledger app, Scotiabank wording), matched on the cleaned
+ * description. They stop money moving between your own accounts being counted twice: a card
+ * payment leaves chequing AND arrives on the card, but the spending already happened on the card.
+ * Each needs the account it came from; `side` limits it to bank accounts or to cards.
+ */
+interface BuiltinRule { test: (d: string) => boolean; side: 'bank' | 'card' | 'any'; group: 'transfer' | 'income'; dir?: 'in' | 'out'; reason: string }
+const has = (...xs: string[]) => (d: string) => xs.some((x) => d.includes(x));
+const CARD_PAYMENT = 'Looks like a credit card payment';
+const MOVE = 'Looks like a move between your accounts';
+export const BUILTIN_RULES: readonly BuiltinRule[] = [
+  // Chequing side of a card payment.
+  { test: has('card bill payment', 'credit card/loc pay', 'credit card payment', 'visa payment', 'mastercard payment', 'amex payment', 'mb-cash advance'), side: 'bank', group: 'transfer', reason: CARD_PAYMENT },
+  { test: (d) => /^pc to\b/.test(d), side: 'bank', group: 'transfer', reason: CARD_PAYMENT },
+  // Card side of the same payment (the bank's "payment from" is cleaned to "Payment received").
+  { test: has('payment from', 'payment received', 'payment - thank you', 'payment thank you', 'paiement - merci', 'paiement merci', 'scotiabank transit', 'cash advance to chequing'), side: 'card', group: 'transfer', reason: CARD_PAYMENT },
+  // Between your own bank accounts, and investments.
+  { test: (d) => /^(transfer|transfer in|transfer out|customer transfer|mb-transfer)\b/.test(d), side: 'bank', group: 'transfer', reason: MOVE },
+  { test: has('wealthsimple'), side: 'any', group: 'transfer', reason: 'Looks like money moved to investments' },
+  // Pay.
+  { test: has('payroll'), side: 'bank', group: 'income', dir: 'in', reason: 'Looks like your pay' },
+];
+
+/** The built-in rule for this description, or null. Needs the account to know bank vs card. */
+export function builtinGuess(s: State, payee: string, accountId?: ID, amount?: number): CategoryGuess | null {
+  const acct = accountId ? s.accounts[accountId] : undefined;
+  if (!acct) return null;
+  const side = acct.kind === 'credit' ? 'card' : 'bank';
+  const d = String(payee ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!d) return null;
+  for (const r of BUILTIN_RULES) {
+    if (r.side !== 'any' && r.side !== side) continue;
+    if (r.dir === 'in' && !(Number(amount) > 0)) continue;
+    if (r.dir === 'out' && !(Number(amount) < 0)) continue;
+    if (!r.test(d)) continue;
+    const cat = Object.values(s.categories)
+      .filter((c) => c.group === r.group && !c.archived && !c.mergedInto)
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+    if (cat) return { categoryId: cat.id, reason: r.reason, source: 'builtin' };
+  }
+  return null;
+}
+
+/**
+ * Your rules win, then your history, then the built-in rules (only when the account is known,
+ * e.g. on import), then nothing.
+ */
+export function guessCategory(s: State, payee: string, accountId?: ID, amount?: number): CategoryGuess {
   const rule = matchingRule(s, payee);
   if (rule) return { categoryId: usableCategory(s, rule.categoryId)!.id, reason: 'Your rule', source: 'rule' };
 
@@ -126,7 +173,7 @@ export function guessCategory(s: State, payee: string): CategoryGuess {
       };
     }
   }
-  return { categoryId: null, reason: 'Pick one', source: 'none' };
+  return builtinGuess(s, payee, accountId, amount) ?? { categoryId: null, reason: 'Pick one', source: 'none' };
 }
 
 /**
