@@ -16,6 +16,8 @@ export interface MonthTxn {
   amount: Cents;
   /** True when this is one part of a split txn. */
   split: boolean;
+  /** True for money in on a card with no category yet: most likely a payment, listed with transfers. */
+  noCategory?: boolean;
 }
 
 export interface IncomeRow {
@@ -86,6 +88,14 @@ export interface MonthOverview {
   spending: SpendGroup[];
   /** Card payments and moves between your own accounts: shown, never counted. */
   transfers: Cents;
+  /** The month's savings txns behind `saved`, each side as it was recorded, newest first. */
+  savedTxns: MonthTxn[];
+  /**
+   * The month's transfer txns, each side as it was recorded (a card payment can show twice: out of
+   * chequing and onto the card), plus card money in with no category yet. Newest first. Money out
+   * among them sums to `transfers`.
+   */
+  transferTxns: MonthTxn[];
   /** Current month only. */
   outlook: Outlook | null;
   /** Past months with money in: moneyIn − spent − saved. Null otherwise. */
@@ -107,6 +117,8 @@ const byNewest = (a: MonthTxn, b: MonthTxn) => (a.date === b.date ? a.id.localeC
 function flows(s: State, month: YearMonth) {
   const income = new Map<ID, Cents>();
   const txnsBy = { income: new Map<ID, MonthTxn[]>(), spend: new Map<ID, MonthTxn[]>() };
+  const savedTxns: MonthTxn[] = [];
+  const transferTxns: MonthTxn[] = [];
   const list = (m: Map<ID, MonthTxn[]>, k: ID, x: MonthTxn) => (m.get(k) ?? m.set(k, []).get(k)!).push(x);
   const payDeposits: { date: ISODate; amount: Cents }[] = [];
   // A move to savings can be recorded on the savings account (+ in), on the account it came
@@ -132,16 +144,20 @@ function flows(s: State, month: YearMonth) {
           payDeposits.push({ date: t.date, amount });
         } else if (amount < 0) {
           list(txnsBy.spend, UNCATEGORISED, row);
+        } else if (amount > 0) {
+          transferTxns.push({ ...row, noCategory: true });
         }
       } else if (category.group === 'income') {
         income.set(category.id, (income.get(category.id) ?? 0) + amount);
         list(txnsBy.income, category.id, row);
         if (amount > 0) payDeposits.push({ date: t.date, amount });
       } else if (category.group === 'savings') {
+        if (amount !== 0) savedTxns.push(row);
         if (kind === 'savings') savingsSide.push({ date: t.date, amount, used: false });
         else otherSide.push({ date: t.date, amount });
       } else if (category.group === 'transfer') {
         if (amount < 0) transfers += -amount;
+        if (amount !== 0) transferTxns.push(row);
       } else if (amount !== 0) {
         // bills and everyday: totals come from monthTotals (refunds there reduce spending, never income)
         list(txnsBy.spend, category.id, row);
@@ -157,7 +173,9 @@ function flows(s: State, month: YearMonth) {
     else saved -= o.amount;
   }
   for (const m of [txnsBy.income, txnsBy.spend]) for (const xs of m.values()) xs.sort(byNewest);
-  return { income, txnsBy, payDeposits, saved, transfers };
+  savedTxns.sort(byNewest);
+  transferTxns.sort(byNewest);
+  return { income, txnsBy, payDeposits, saved, transfers, savedTxns, transferTxns };
 }
 
 /**
@@ -187,7 +205,7 @@ export function monthOverview(state: State, month: YearMonth, today: ISODate): M
   const current = month === cur;
   const through = current ? today : monthEnd(month);
   if (month > cur) {
-    return { month, current, through, moneyIn: 0, spent: 0, saved: 0, incomeBy: [], spending: [], transfers: 0, outlook: null, kept: null };
+    return { month, current, through, moneyIn: 0, spent: 0, saved: 0, incomeBy: [], spending: [], transfers: 0, savedTxns: [], transferTxns: [], outlook: null, kept: null };
   }
 
   const s = stateForMonth(state, month);
@@ -242,7 +260,7 @@ export function monthOverview(state: State, month: YearMonth, today: ISODate): M
     kept = moneyIn - spent - f.saved;
   }
 
-  return { month, current, through, moneyIn, spent, saved: f.saved, incomeBy, spending, transfers: f.transfers, outlook, kept };
+  return { month, current, through, moneyIn, spent, saved: f.saved, incomeBy, spending, transfers: f.transfers, savedTxns: f.savedTxns, transferTxns: f.transferTxns, outlook, kept };
 }
 
 /** Earliest month with any (non-deleted) txn, or the month of `today` when there is none earlier. */

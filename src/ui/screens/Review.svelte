@@ -6,7 +6,12 @@
   import { getImportInfo, type ImportInfo } from '../lib/importInfo';
   import { guessCategory, suggestRuleAfter } from '../../core/rules';
   import { activeCategories, resolveCategory } from '../../core/money';
+  import { loadPrivacyWords } from '../lib/privacyWords';
   import type { Rule, Txn } from '../../core/types';
+
+  // A rule is never offered with one of the person's "words to always remove" in it.
+  let ownerWords: string[] = [];
+  loadPrivacyWords(store()).then((w) => (ownerWords = w)).catch(() => {});
 
   let info = $state<ImportInfo | undefined>(undefined);
   getImportInfo().then((i) => (info = i));
@@ -90,7 +95,7 @@
       run: async () => { await store().patch('txns', t.id, before); doneCount = Math.max(0, doneCount - 1); },
     });
     if (corrected && chosen) {
-      const rule = suggestRuleAfter(app.state, t.payee, chosen);
+      const rule = suggestRuleAfter(app.state, t.payee, chosen, { ownerWords });
       if (rule) offer = { rule, payee: t.payee, catName: resolveCategory(app.state, chosen)?.name ?? '' };
     }
   }
@@ -183,7 +188,7 @@
       <section class="card next">
         <div class="next-head">
           <h2 class="h2">Up next</h2>
-          {#if rest.length > 4}<span class="small muted">+{rest.length - 4} more · guessed for you</span>{/if}
+          {#if rest.length > 4}<span class="small muted">+{rest.length - 4} more{guessedCount ? ' · guessed for you' : ''}</span>{/if}
         </div>
         {#each rest.slice(0, 4) as t (t.id)}
           {@const name = catName(t)}

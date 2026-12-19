@@ -1,7 +1,8 @@
 // Auto-categorise: your rules first, then what you picked for the same payee before.
 import { resolveCategory } from './money';
 import { randomId } from './ids';
-import type { ID, Rule, State } from './types';
+import { guardTyped, scrubDetailed } from './privacy';
+import type { ID, Rule, State, Txn } from './types';
 
 const SUFFIXES = new Set(['inc', 'ltd', 'ca', 'com', 'co', 'corp', 'llc', 'limited', 'ltee']);
 /** Card-processor / point-of-sale prefixes banks put before the real merchant name. */
@@ -195,11 +196,32 @@ export function guessCategory(s: State, payee: string, accountId?: ID, amount?: 
 }
 
 /**
- * Call after the person sets a category in Review. Once they've put this payee in the same
- * category at least twice (and no rule covers it yet), returns a Rule to offer:
- * "Always put Tim Hortons in Eating out?". Returns null otherwise. The rule is not saved.
+ * Rule text that is safe to store: no digits or @, nothing the typed-text guard or the import
+ * scrub would take out (owner words, names, codes, emails), and at least 3 characters. The same
+ * checks Ledger rules go through on import.
  */
-export function suggestRuleAfter(s: State, payee: string, categoryId: ID): Rule | null {
+export function safeRuleText(match: string, ownerWords?: readonly string[]): boolean {
+  const m = String(match ?? '').trim();
+  if (m.length < 3 || /[\p{Nd}@]/u.test(m)) return false;
+  if (guardTyped(m, ownerWords) !== m) return false;
+  return Object.keys(scrubDetailed(m, { ownerWords }).removed).length === 0;
+}
+
+export interface RuleOfferOptions {
+  /** The person's "words to always remove": a rule whose text holds one is never offered. */
+  ownerWords?: readonly string[];
+  /** How many times this payee must already be in the category (this one included). Default 2. */
+  minTimes?: number;
+}
+
+/**
+ * Call after the person sets a category in Review (or changes one on the edit screen). Once
+ * they've put this payee in the same category at least twice (and no rule covers it yet),
+ * returns a Rule to offer: "Always put Tim Hortons in Eating out?". Returns null otherwise, and
+ * when the rule text would hold a name, a number, an email or one of the person's own words.
+ * The rule is not saved.
+ */
+export function suggestRuleAfter(s: State, payee: string, categoryId: ID, opts: RuleOfferOptions = {}): Rule | null {
   const norm = normalizePayee(payee);
   if (!norm) return null;
   const target = usableCategory(s, categoryId)?.id;
@@ -208,11 +230,29 @@ export function suggestRuleAfter(s: State, payee: string, categoryId: ID): Rule 
   if (existing && usableCategory(s, existing.categoryId)?.id === target) return null;
   let n = 0;
   for (const v of payeeHistory(s).get(norm) ?? []) if (resolveCategory(s, v.categoryId)?.id === target) n++;
-  if (n < 2) return null;
+  if (n < Math.max(1, opts.minTimes ?? 2)) return null;
   const fresh: Rule = { id: randomId(), match: norm, categoryId: target };
   // No loops: if the existing rule would still win over the new one (same or longer match),
   // saving a second rule would change nothing and we'd offer it again next time. Offer to
   // update the existing rule instead (same id), which is guaranteed to take effect.
   if (existing && existing.match.trim().length >= fresh.match.length) return { ...existing, categoryId: target };
-  return fresh;
+  return safeRuleText(fresh.match, opts.ownerWords) ? fresh : null;
+}
+
+/** What the edit screen saved: the txn before and after. Only the fields the offer looks at. */
+type EditedTxn = Pick<Txn, 'payee' | 'categoryId'> & { splits?: Txn['splits'] };
+
+/**
+ * After an edit on the Month screen's edit sheet: the "Always do this" rule to offer, or null.
+ * Only when the category was changed by hand, the txn is not split (before or after), and the
+ * new category is a real one. An edit is a deliberate correction, so one time is enough
+ * (`minTimes` 1); everything else, privacy checks included, is the same as Review's offer.
+ * Call with the state after the edit was saved.
+ */
+export function ruleOfferAfterEdit(s: State, before: EditedTxn, after: EditedTxn, ownerWords?: readonly string[]): Rule | null {
+  if (before.splits?.length || after.splits?.length || !after.categoryId) return null;
+  const was = resolveCategory(s, before.categoryId)?.id ?? null;
+  const now = resolveCategory(s, after.categoryId)?.id ?? null;
+  if (!now || was === now) return null;
+  return suggestRuleAfter(s, after.payee, now, { ownerWords, minTimes: 1 });
 }

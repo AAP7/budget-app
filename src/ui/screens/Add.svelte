@@ -5,13 +5,13 @@
   import { router, go, href, backPath } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, dollars, date } from '../lib/fmt';
-  import { guessCategory } from '../../core/rules';
+  import { guessCategory, ruleOfferAfterEdit } from '../../core/rules';
   import { activeCategories, resolveCategory, monthSummary, accountBalances } from '../../core/money';
   import { randomId } from '../../core/ids';
   import { guardTyped } from '../../core/privacy';
   import { loadPrivacyWords } from '../lib/privacyWords';
   import { defaultSpendAccount, recentPayees as recentPayeesOf } from '../../core/quicklog';
-  import type { Txn } from '../../core/types';
+  import type { Rule, Txn } from '../../core/types';
 
   // Typed text is guarded too: no card/account/phone numbers, emails or the owner's words are saved.
   let ownerWords: string[] = [];
@@ -108,12 +108,41 @@
         const patch = Object.fromEntries(changed.map((k) => [k, next[k]]));
         const before = Object.fromEntries(changed.map((k) => [k, (orig as unknown as Record<string, unknown>)[k] ?? null]));
         await s.patch('txns', orig.id, patch);
-        toast.show('Saved.', { label: 'Undo', run: () => s.patch('txns', orig.id, before) });
+        const undo = async () => { await s.patch('txns', orig.id, before); };
+        // Changed the category by hand: offer "Always do this?" as Review does.
+        if (changed.includes('categoryId')) {
+          const after = { payee: next.payee as string, categoryId: next.categoryId as string | null, splits: next.splits as Txn['splits'] };
+          const rule = ruleOfferAfterEdit(app.state, orig, after, ownerWords);
+          if (rule) {
+            offer = { rule, payee: after.payee, catName: resolveCategory(app.state, rule.categoryId)?.name ?? '', undo };
+            return;
+          }
+        }
+        toast.show('Saved.', { label: 'Undo', run: undo });
       }
       go(back);
     } finally {
       busy = false;
     }
+  }
+
+  // "Always do this?" after changing a category, the same offer Review makes.
+  let offer = $state<{ rule: Rule; payee: string; catName: string; undo: () => Promise<void> } | null>(null);
+
+  function noThanks() {
+    if (!offer) return;
+    toast.show('Saved.', { label: 'Undo', run: offer.undo });
+    offer = null;
+    go(back);
+  }
+
+  async function saveRule() {
+    if (!offer) return;
+    const r = offer.rule;
+    await store().put('rules', { id: r.id, match: r.match, categoryId: r.categoryId });
+    toast.show(`Done. ${offer.payee} will go in ${offer.catName} from now on.`);
+    offer = null;
+    go(back);
   }
 
   function biggestSplit(t: Txn): string | null {
@@ -168,16 +197,28 @@
   const splitCount = orig?.splits?.length ?? 0;
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') go(back); }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') (offer ? noThanks() : go(back)); }} />
 
 <div class="sheet">
     <div class="top">
-      <a href={href(back)} class="cancel">Cancel</a>
-      <h1 class="title">{editing ? 'Edit transaction' : 'New transaction'}</h1>
+      {#if offer}
+        <button type="button" class="cancel link-btn" onclick={noThanks}>Done</button>
+      {:else}
+        <a href={href(back)} class="cancel">Cancel</a>
+      {/if}
+      <h1 class="title">{offer ? 'Saved' : editing ? 'Edit transaction' : 'New transaction'}</h1>
       <span aria-hidden="true"></span>
     </div>
     {#if editing && !orig}
       <p class="small muted gone">This transaction isn't here any more. It may have been deleted.</p>
+    {:else if offer}
+      <section class="notice offer" aria-live="polite">
+        <span>Always put <b>{offer.payee}</b> in <b>{offer.catName}</b>?</span>
+        <div class="offer-btns">
+          <button type="button" class="btn sm" onclick={noThanks}>No thanks</button>
+          <button type="button" class="btn blue sm" onclick={saveRule}>Always do this</button>
+        </div>
+      </section>
     {:else}
     <div role="group" aria-label="Type" class="seg">
       <button type="button" aria-pressed={kind === 'spent'} onclick={() => { kind = 'spent'; catTouched = false; }}>Spent</button>
@@ -299,6 +340,8 @@
   .check[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
   .check.danger { background: none; color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
   .gone { padding: 12px 0; }
+  .offer { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+  .offer-btns { display: flex; gap: 8px; justify-content: flex-end; }
   .save { flex: 1; height: 54px; border: 0; border-radius: 14px; background: var(--blue-bg); color: #fff; font-size: 17px; font-weight: 600; }
   .after { text-align: center; font-size: 13px; color: var(--muted2); min-height: 18px; }
 </style>
