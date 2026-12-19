@@ -586,6 +586,8 @@ export interface LedgerPlan {
     count: number; accounts: number; from: ISODate | null; to: ISODate | null; plan: ImportPlan;
     /** Bank rows already here and waiting in Review that will take Ledger's category. */
     fill: number;
+    /** Of those, rows whose Ledger category only comes over with "Categories". */
+    fillNew: number;
   };
   pay: ReturnType<typeof ledgerPay>;
   /** What can't come across, with reasons, for "What stays behind". */
@@ -815,7 +817,9 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
   const txPlan = planImport(s, all);
   const waiting = new Set<string>();
   for (const t of Object.values(s.txns)) if (t.importKey && !t.deleted && !t.reviewed && !t.splits?.length) waiting.add(t.importKey);
-  const fill = [...txPlan.duplicates, ...txPlan.matched.map((m) => m.incoming)].filter((d) => d.reviewed && d.categoryId && d.importKey && waiting.has(d.importKey)).length;
+  const sortable = [...txPlan.duplicates, ...txPlan.matched.map((m) => m.incoming)].filter((d) => d.reviewed && d.categoryId && d.importKey && waiting.has(d.importKey));
+  const fill = sortable.filter((d) => !!s.categories[d.categoryId!]).length;
+  const fillNew = sortable.length - fill;
   if (data.unreadable) staysBehind.push({ what: `${data.unreadable} ${data.unreadable === 1 ? 'transaction' : 'transactions'} with no readable date or amount`, why: 'skipped' });
 
   const pay = ledgerPay(data);
@@ -843,7 +847,7 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
     rules: { create: rules.create, dropped: rules.dropped, already: rules.already },
     goals: { create: goals.create, skipped: goals.skipped, borrowed: goals.borrowed },
     accounts: { lines: accLines, create: accCreate },
-    txns: { count: data.txns.length, accounts: [...counts.keys()].length, from: sorted[0] ?? null, to: sorted[sorted.length - 1] ?? null, plan: txPlan, fill },
+    txns: { count: data.txns.length, accounts: [...counts.keys()].length, from: sorted[0] ?? null, to: sorted[sorted.length - 1] ?? null, plan: txPlan, fill, fillNew },
     pay,
     staysBehind,
   };

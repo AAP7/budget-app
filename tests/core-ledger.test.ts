@@ -400,7 +400,7 @@ describe('bank files first, then Ledger', () => {
     await store.patch('txns', shell.id, { categoryId: 'car', reviewed: true });
 
     const p = await planLedgerImport(store.state(), parse(), opts({ transactions: true, accountMap: { 'bk-4821': 'chq' } }));
-    expect(p.txns.fill).toBe(3);
+    expect(p.txns.fill + p.txns.fillNew).toBe(3);
     const res = await commitLedgerImport(store, p);
     const s = store.state();
     const cat = (id: string | null | undefined) => (id ? s.categories[id]?.name : null);

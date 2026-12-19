@@ -125,7 +125,7 @@
       !(inc.categories && (lp.categories.create.length || (inc.budgets && lp.categories.differ.length))) &&
       !(inc.rules && lp.rules.create.length) &&
       !(inc.goals && (lp.goals.create.length || lp.goals.borrowed.length)) &&
-      !(inc.transactions && (lp.txns.plan.fresh.length || lp.txns.plan.matched.length || lp.txns.fill)) &&
+      !(inc.transactions && (lp.txns.plan.fresh.length || lp.txns.plan.matched.length || lp.txns.fill || (inc.categories && lp.txns.fillNew))) &&
       !(inc.pay && lp.pay),
   );
 
@@ -407,7 +407,7 @@
         {#if L.txns.count}
           <label class="check"><input type="checkbox" bind:checked={inc.transactions} />
             <span>Past transactions
-              <span class="xs muted block">{plural(L.txns.count, 'transaction')} from {plural(L.txns.accounts, 'account')}, {monthYear(L.txns.from)}{L.txns.from?.slice(0, 7) !== L.txns.to?.slice(0, 7) ? `–${monthYear(L.txns.to)}` : ''} ({L.txns.plan.fresh.length.toLocaleString()} new){#if L.txns.fill}. {L.txns.fill.toLocaleString()} waiting in Review take Ledger's category.{/if}</span></span>
+              <span class="xs muted block">{plural(L.txns.count, 'transaction')} from {plural(L.txns.accounts, 'account')}, {monthYear(L.txns.from)}{L.txns.from?.slice(0, 7) !== L.txns.to?.slice(0, 7) ? `–${monthYear(L.txns.to)}` : ''} ({L.txns.plan.fresh.length.toLocaleString()} new){#if L.txns.fill + (inc.categories ? L.txns.fillNew : 0)}. {(L.txns.fill + (inc.categories ? L.txns.fillNew : 0)).toLocaleString()} waiting in Review take Ledger's category.{/if}</span></span>
           </label>
           {#if inc.transactions}
             <div class="from-list">
