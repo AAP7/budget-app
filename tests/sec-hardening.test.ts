@@ -282,9 +282,15 @@ describe('backup file', () => {
     await store.setSettings({ currency: 'CAD' } as never);
     const { blob } = await makeBackup(store, await toSessionKey(key));
     const text = await blob.text();
-    for (const bad of ['Tim Hortons', 'birthday', 'acct-chequing', '"payee"', '"amount"', 'txns', 'CAD', vault.deviceId]) {
+    // Short words can turn up by chance inside random base64 ("CAD", "txns"), so those are checked
+    // as they would appear in plaintext JSON: quoted. Base64 never holds a quote, space or "-".
+    for (const bad of ['Tim Hortons', 'birthday', 'acct-chequing', '"payee"', '"amount"', '"txns"', '"CAD"', '"currency"', vault.deviceId]) {
       expect(text).not.toContain(bad);
     }
+    // Every string value besides the envelope's own labels is base64, so no plaintext can hide in it.
+    const strings: string[] = [];
+    JSON.parse(text, (k, v) => (typeof v === 'string' && !['format', 'createdAt', 'kdf'].includes(k) && strings.push(v), v));
+    for (const v of strings) expect(v).toMatch(/^[A-Za-z0-9+/]*={0,2}$/);
     expect(Object.keys(JSON.parse(text)).sort()).toEqual(['createdAt', 'data', 'format', 'recovery', 'v']);
     store.close();
   });
