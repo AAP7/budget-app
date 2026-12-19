@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guessCategory, normalizePayee, suggestRuleAfter } from '../src/core/rules';
+import { guessCategory, normalizePayee, ruleOfferAfterEdit, safeRuleText, suggestRuleAfter } from '../src/core/rules';
 import { world } from './core-helpers';
 
 describe('normalizePayee', () => {
@@ -61,5 +61,54 @@ describe('suggestRuleAfter', () => {
     expect(suggestRuleAfter(two, 'UBER EATS 2', 'eat')).toMatchObject({ match: 'uber eats', categoryId: 'eat' });
     two.rules.x = { id: 'x', match: 'uber eats', categoryId: 'eat' };
     expect(suggestRuleAfter(two, 'UBER EATS 2', 'eat')).toBeNull();
+  });
+});
+
+describe('"Always do this" on the edit screen (ruleOfferAfterEdit) and its privacy guards', () => {
+  const two = (payee: string, cat = 'groc') => world({ categories: cats, txns: [{ payee, categoryId: cat }] });
+
+  it('offers a rule once the category was changed by hand (one time is enough)', () => {
+    const s = two('UBER EATS 22');
+    expect(ruleOfferAfterEdit(s, { payee: 'UBER EATS 22', categoryId: 'eat' }, { payee: 'UBER EATS 22', categoryId: 'groc' })).toMatchObject({
+      match: 'uber eats',
+      categoryId: 'groc',
+    });
+  });
+
+  it('no offer when the category did not change, was cleared, or the txn is split', () => {
+    const s = two('Uber Eats');
+    expect(ruleOfferAfterEdit(s, { payee: 'Uber Eats', categoryId: 'groc' }, { payee: 'Uber Eats', categoryId: 'groc' })).toBeNull();
+    // A merged-away category is the same category.
+    const m = two('Uber Eats', 'eat');
+    expect(ruleOfferAfterEdit(m, { payee: 'Uber Eats', categoryId: 'old' }, { payee: 'Uber Eats', categoryId: 'eat' })).toBeNull();
+    expect(ruleOfferAfterEdit(s, { payee: 'Uber Eats', categoryId: 'eat' }, { payee: 'Uber Eats', categoryId: null })).toBeNull();
+    const splits = [{ categoryId: 'groc', amount: -100 }, { categoryId: 'eat', amount: -100 }];
+    expect(ruleOfferAfterEdit(s, { payee: 'Uber Eats', categoryId: null, splits }, { payee: 'Uber Eats', categoryId: 'groc' })).toBeNull();
+    expect(ruleOfferAfterEdit(s, { payee: 'Uber Eats', categoryId: 'eat' }, { payee: 'Uber Eats', categoryId: null, splits })).toBeNull();
+  });
+
+  it('no offer when a rule already does it', () => {
+    const s = two('Uber Eats');
+    s.rules.r = { id: 'r', match: 'uber eats', categoryId: 'groc' };
+    expect(ruleOfferAfterEdit(s, { payee: 'Uber Eats', categoryId: 'eat' }, { payee: 'Uber Eats', categoryId: 'groc' })).toBeNull();
+  });
+
+  it('never offers rule text with a name, one of your words, digits or an email', () => {
+    const edit = (payee: string, own?: string[]) =>
+      ruleOfferAfterEdit(two(payee), { payee, categoryId: 'eat' }, { payee, categoryId: 'groc' }, own);
+    expect(edit('E-TRANSFER John Smith')).toBeNull();
+    expect(edit('Jane Doe Bakery', ['Jane'])).toBeNull();
+    expect(edit('Doe Bakery', ['Jane'])).toMatchObject({ match: 'doe bakery' });
+    for (const p of ['Uber Eats', 'Corner shop', 'Netflix']) expect(edit(p)).not.toBeNull();
+    expect(safeRuleText('pay jane@example.com')).toBe(false);
+    expect(safeRuleText('store 1234')).toBe(false);
+    expect(safeRuleText('ab')).toBe(false);
+    expect(safeRuleText('tim hortons')).toBe(true);
+  });
+
+  it('Review keeps needing two picks, and gets the same guards', () => {
+    const s = world({ categories: cats, txns: [{ payee: 'Jane Doe Bakery', categoryId: 'eat' }, { payee: 'Jane Doe Bakery', categoryId: 'eat' }] });
+    expect(suggestRuleAfter(s, 'Jane Doe Bakery', 'eat')).toMatchObject({ match: 'jane doe bakery' });
+    expect(suggestRuleAfter(s, 'Jane Doe Bakery', 'eat', { ownerWords: ['Jane'] })).toBeNull();
   });
 });

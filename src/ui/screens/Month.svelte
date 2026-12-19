@@ -45,7 +45,7 @@
 
   // Each money-in and spending row opens to list the month's txns; tapping one edits it.
   let open = $state<Record<string, boolean>>({});
-  const keyOf = (kind: 'in' | 'out', id: string) => `${month}|${kind}|${id}`;
+  const keyOf = (kind: 'in' | 'out' | 'moved', id: string) => `${month}|${kind}|${id}`;
   const toggle = (k: string) => (open = { ...open, [k]: !open[k] });
   const backHere = $derived(current ? '/month' : `/month/${month}`);
   const txnHref = (t: MonthTxn) => href(`/txn/${encodeURIComponent(t.id)}?back=${encodeURIComponent(backHere)}`);
@@ -74,6 +74,9 @@
     if (o.kept !== null) return { label: 'Kept', amount: o.kept, sub: '' };
     return null;
   });
+
+  // Transfers row: money out among them (each move once); a month with only the arriving side shows that.
+  const moved = $derived(o.transfers || o.transferTxns.reduce((n, t) => n + Math.max(0, t.amount), 0));
 
   const GROUP = { bills: 'Bills', everyday: 'Everyday' } as const;
 </script>
@@ -160,19 +163,44 @@
     {:else}
       <p class="small muted empty">Nothing spent {current ? 'yet this month' : `in ${date(month, 'month')}`}.</p>
     {/each}
-    {#if o.transfers > 0}
-      <p class="xs muted foot"><span class="num">{dollars(o.transfers)}</span> card payments and transfers, not counted</p>
-    {/if}
   </section>
+
+  {#if o.savedTxns.length || o.transferTxns.length}
+    <!-- Not spending: listed so a mis-filed one can be found and fixed. Totals above stay as they are. -->
+    <section class="card spend" aria-labelledby="mv-h">
+      <div class="spend-head"><h2 class="h2" id="mv-h">Saved and transfers</h2></div>
+      {#if o.savedTxns.length}
+        {@const k = keyOf('moved', 'saved')}
+        <button type="button" class="cat moved" aria-expanded={!!open[k]} onclick={() => toggle(k)}>
+          <span class="cat-top">
+            <span class="cat-name">Saved<span class="chev" class:up={open[k]}><Icon name="chevron" size={14} stroke="#59616A" /></span></span>
+            <span class="num amt"><b>{dollars(o.saved)}</b></span>
+          </span>
+        </button>
+        {#if open[k]}{@render txnList(o.savedTxns, 'Saved')}{/if}
+      {/if}
+      {#if o.transferTxns.length}
+        {@const k = keyOf('moved', 'transfers')}
+        <button type="button" class="cat moved" aria-expanded={!!open[k]} onclick={() => toggle(k)}>
+          <span class="cat-top">
+            <span class="cat-name">Transfers<span class="chev" class:up={open[k]}><Icon name="chevron" size={14} stroke="#59616A" /></span></span>
+            <span class="num amt"><b>{dollars(moved)}</b></span>
+          </span>
+          <span class="xs muted">Card payments and moves, not counted</span>
+        </button>
+        {#if open[k]}{@render txnList(o.transferTxns, 'Transfers')}{/if}
+      {/if}
+    </section>
+  {/if}
 </div>
 
 {#snippet txnList(txns: MonthTxn[], name: string)}
   <ul class="txns" aria-label="{name} transactions">
     {#each txns as t (t.id)}
       <li>
-        <a class="tx" href={txnHref(t)} onclick={remember} aria-label="{t.payee}, {date(t.date)}, {money(t.amount, { cents: 'always' })}{t.split ? ', part of a split' : ''}. Edit">
+        <a class="tx" href={txnHref(t)} onclick={remember} aria-label="{t.payee}, {date(t.date)}, {money(t.amount, { cents: 'always' })}{t.split ? ', part of a split' : t.noCategory ? ', no category yet' : ''}. Edit">
           <span class="tx-date">{date(t.date)}</span>
-          <span class="tx-payee">{t.payee}{#if t.split}<span class="muted"> · split</span>{/if}</span>
+          <span class="tx-payee">{t.payee}{#if t.split}<span class="muted"> · split</span>{:else if t.noCategory}<span class="muted"> · no category yet</span>{/if}</span>
           <b class="num tx-amt">{money(t.amount, { cents: 'always' })}</b>
         </a>
       </li>
@@ -229,5 +257,5 @@
   .tx-amt { flex: none; white-space: nowrap; font-weight: 600; }
   .tx-none { min-height: 36px; display: flex; align-items: center; border-top: 1px solid var(--line2); }
   .empty { padding: 8px 0; border-top: 1px solid var(--line2); }
-  .foot { padding: 10px 0 2px; border-top: 1px solid var(--line2); line-height: 1.45; }
+  .cat.moved { gap: 2px; border-top: 1px solid var(--line2); }
 </style>
