@@ -17,3 +17,8 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    # Major upgrades (like Vite 8 or TypeScript 7) break the build tools' peer versions;
+    # do those by hand.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
