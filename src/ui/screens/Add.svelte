@@ -1,6 +1,6 @@
 <script lang="ts">
   import Keypad from '../components/Keypad.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { router, go, href } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, dollars, date } from '../lib/fmt';

@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import SyncPill from '../components/SyncPill.svelte';
-  import { app } from '../app.svelte';
+  import { app } from '../session.svelte';
   import { href } from '../router.svelte';
   import { money, dollars, date, pct, width } from '../lib/fmt';
   import { monthSummary, goalsSummary, accountBalances } from '../../core/money';

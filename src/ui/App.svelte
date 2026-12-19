@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { app } from './app.svelte';
+  import { app } from './session.svelte';
   import { router } from './router.svelte';
   import TabBar from './components/TabBar.svelte';
   import Toast from './components/Toast.svelte';

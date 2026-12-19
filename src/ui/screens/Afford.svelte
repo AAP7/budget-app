@@ -1,13 +1,13 @@
 <script lang="ts">
   import TopBar from '../components/TopBar.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { router, go } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { dollars, date } from '../lib/fmt';
   import { parseMoney, centsToInput } from '../lib/money';
   import { reminders } from '../lib/reminders.svelte';
   import { affordCheck, type AffordAction, type AffordOption } from '../../core/afford';
-  import { mainChequing } from '../../core/money';
+  import { borrowedLeft, mainChequing, planBorrow } from '../../core/money';
   import { randomId } from '../../core/ids';
   import { createSpread } from '../../core/spread';
   import { addMonths, monthOf } from '../../core/dates';
@@ -95,12 +95,14 @@
           const before = { saved: g.saved, monthly: g.monthly, borrowed: g.borrowed ?? null };
           if (r.verdict === 'no') {
             const prev = g.borrowed;
+            // Exactly what the option promised (amount still owed + this, start month, monthly).
+            const plan = o.borrowed ?? planBorrow(prev, amount, o.monthly ?? 0, monthOf(app.today)).borrowed;
+            const running = !!prev && borrowedLeft(prev, monthOf(app.today)) > 0;
             await s.patch('goals', g.id, {
               saved: g.saved - amount,
               borrowed: {
-                amount: (prev?.amount ?? 0) + amount,
-                monthly: (prev?.monthly ?? 0) + (o.monthly ?? 0),
-                reason: prev?.reason ? `${prev.reason} and ${label.toLowerCase()}` : label.toLowerCase(),
+                ...plan,
+                reason: running && prev?.reason ? `${prev.reason} and ${label.toLowerCase()}` : label.toLowerCase(),
               },
             });
           } else {

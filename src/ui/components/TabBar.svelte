@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { href, router } from '../router.svelte';
-  import { app } from '../app.svelte';
+  import { app } from '../session.svelte';
 
   const tabs = [
     { name: 'home', label: 'Home', icon: 'home', path: '/' },

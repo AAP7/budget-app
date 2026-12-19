@@ -3,7 +3,7 @@
   import MoneyField from './MoneyField.svelte';
   import type { Goal } from '../../core/types';
   import { addMonths, monthOf } from '../../core/dates';
-  import { app } from '../app.svelte';
+  import { app } from '../session.svelte';
 
   let {
     goal = null,

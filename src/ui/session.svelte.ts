@@ -16,6 +16,10 @@ export const LOCK_AFTER_MS = 5 * 60 * 1000;
 /** How long the app may sit open on screen with nobody touching it before it locks. */
 export const IDLE_LOCK_MS = 5 * 60 * 1000;
 export const STORE_DB = 'budget';
+/** Prefix of every localStorage / sessionStorage key this app writes. */
+export const APP_STORAGE_PREFIX = 'budget.';
+/** Prefix of the service worker's caches (public/sw.js). */
+export const APP_CACHE_PREFIX = 'budget-shell-';
 
 export function localToday(): ISODate {
   const d = new Date();
@@ -51,7 +55,10 @@ class AppSession {
       for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
         document.addEventListener(ev, touch, { capture: true, passive: true });
       }
-      setInterval(() => this.checkIdle(), 15_000);
+      setInterval(() => {
+        this.checkIdle();
+        this.refreshToday();
+      }, 15_000);
     }
     // Locking (or wiping) in one tab locks every other open tab of the app too.
     if (typeof BroadcastChannel !== 'undefined') {
@@ -61,6 +68,11 @@ class AppSession {
         if (e.data === 'wipe') { this.lock(false); this.vault = null; this.phase = 'welcome'; }
       };
     }
+  }
+
+  /** Move to the new day after midnight while the app stays open (only when it changed, so nothing re-renders otherwise). */
+  refreshToday(now = localToday()) {
+    if (now !== this.today) this.today = now;
   }
 
   /** Lock if nobody has touched the app for IDLE_LOCK_MS. */
@@ -131,24 +143,23 @@ class AppSession {
   async wipe() {
     this.lock(false);
     this.#channel?.postMessage('wipe');
-    await kvWipe();
-    const dbs = (await indexedDB.databases?.()) ?? [{ name: STORE_DB }];
-    await Promise.all(
-      dbs
-        .map((d) => d.name)
-        .filter((n): n is string => !!n)
-        .map(
-          (name) =>
-            new Promise<void>((resolve) => {
-              const r = indexedDB.deleteDatabase(name);
-              r.onsuccess = r.onerror = r.onblocked = () => resolve();
-            }),
-        ),
-    );
-    // Small UI flags and the offline copy of the app itself: nothing secret, but "wipe" means everything.
-    try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage may be disabled */ }
+    // Only this app's own data: on <user>.github.io every Pages site of that user shares this
+    // origin, so its other databases, storage and caches belong to other apps.
+    await kvWipe(); // the 'budget-ui' database
+    await new Promise<void>((resolve) => {
+      const r = indexedDB.deleteDatabase(STORE_DB);
+      r.onsuccess = r.onerror = r.onblocked = () => resolve();
+    });
+    // Small UI flags and the offline copy of the app itself: nothing secret, but "wipe" means everything of ours.
     try {
-      if (typeof caches !== 'undefined') await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+      for (const s of [localStorage, sessionStorage]) {
+        for (const k of Object.keys(s)) if (k.startsWith(APP_STORAGE_PREFIX)) s.removeItem(k);
+      }
+    } catch { /* storage may be disabled */ }
+    try {
+      if (typeof caches !== 'undefined') {
+        await Promise.all((await caches.keys()).filter((k) => k.startsWith(APP_CACHE_PREFIX)).map((k) => caches.delete(k)));
+      }
     } catch { /* ignore */ }
     try {
       const regs = (await navigator.serviceWorker?.getRegistrations?.()) ?? [];

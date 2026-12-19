@@ -1,10 +1,10 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import GoalForm from '../components/GoalForm.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { toast } from '../toast.svelte';
   import { dollars, date, width } from '../lib/fmt';
-  import { goalsSummary, accountBalances } from '../../core/money';
+  import { goalsSummary, accountBalances, borrowedLeft } from '../../core/money';
   import { addMonths, monthOf } from '../../core/dates';
   import { randomId } from '../../core/ids';
 
@@ -12,7 +12,8 @@
   const kept = $derived(accountBalances(app.state).filter((a) => a.account.kind === 'savings'));
   const needTotal = $derived(g.goals.reduce((n, r) => n + r.need, 0));
   const maxMonth = $derived(Math.max(1, ...g.savedByMonth.map((m) => m.amount)));
-  const borrowed = $derived(g.goals.filter((r) => r.goal.borrowed && r.goal.borrowed.amount > 0));
+  const thisMonth = $derived(monthOf(app.today));
+  const borrowed = $derived(g.goals.filter((r) => borrowedLeft(r.goal.borrowed, thisMonth) > 0));
 
   let editing = $state<string | 'new' | null>(null);
 
@@ -32,9 +33,22 @@
     return { text: `Needs ${dollars(r.need)}/mo · ${dollars(r.short)} short`, tone: 'amber' };
   }
 
-  function payoffMonth(amount: number, monthly: number) {
+  /** Month of the last pay-back, counting from the first month still to pay (this one, or a later start). */
+  function payoffMonth(left: number, monthly: number, start?: string) {
     if (monthly <= 0) return null;
-    return addMonths(monthOf(app.today), Math.ceil(amount / monthly));
+    const from = start && start > thisMonth ? start : thisMonth;
+    return addMonths(from, Math.ceil(left / monthly) - 1);
+  }
+
+  // Pay-backs saved before start months existed never count down: ask when each one began.
+  let startPick = $state<Record<string, string>>({});
+  async function setStart(goalId: string) {
+    const goal = app.state.goals[goalId];
+    const start = startPick[goalId];
+    if (!goal?.borrowed || !/^\d{4}-(0[1-9]|1[0-2])$/.test(start ?? '') || start > thisMonth) return;
+    const before = goal.borrowed;
+    await store().patch('goals', goalId, { borrowed: { ...before, start } });
+    toast.show('Saved. The pay-back now counts down.', { label: 'Undo', run: () => store().patch('goals', goalId, { borrowed: before }) });
   }
 
   async function saveGoal(v: { name: string; target: number; saved: number; targetMonth: string; monthly: number }) {
@@ -112,12 +126,21 @@
 
   {#each borrowed as r (r.goal.id)}
     {@const b = r.goal.borrowed!}
-    {@const done = payoffMonth(b.amount, b.monthly)}
+    {@const left = borrowedLeft(b, thisMonth)}
+    {@const done = payoffMonth(left, b.monthly, b.start)}
     <section class="card borrowed">
       <span class="ico"><Icon name="arrow" size={16} stroke="#B4530C" /></span>
       <span class="b-text">
-        <b>{dollars(b.amount)} borrowed</b> from {r.goal.name.toLowerCase().startsWith('the ') ? '' : 'the '}{r.goal.name.toLowerCase()}{b.reason ? ` for ${b.reason.charAt(0).toLowerCase()}${b.reason.slice(1)}` : ''}.
-        {#if done}Paying it back at {dollars(b.monthly)} a month, done in {date(done, 'month')}.{:else}No pay-back set yet.{/if}
+        <b>{dollars(left)} borrowed</b> from {r.goal.name.toLowerCase().startsWith('the ') ? '' : 'the '}{r.goal.name.toLowerCase()}{b.reason ? ` for ${b.reason.charAt(0).toLowerCase()}${b.reason.slice(1)}` : ''}.
+        {#if !b.start && b.monthly > 0}
+          Paying it back at {dollars(b.monthly)} a month. When did the pay-back start? We'll count down from there.
+        {:else if done}Paying it back at {dollars(b.monthly)} a month, done in {date(done, 'month')}.{:else}No pay-back set yet.{/if}
+        {#if !b.start && b.monthly > 0}
+          <span class="b-start">
+            <input class="input" type="month" aria-label="Pay-back started in" max={thisMonth} bind:value={startPick[r.goal.id]} />
+            <button type="button" class="btn sm" disabled={!startPick[r.goal.id]} onclick={() => setStart(r.goal.id)}>Save</button>
+          </span>
+        {/if}
       </span>
     </section>
   {/each}
@@ -149,4 +172,6 @@
   .borrowed { display: flex; gap: 12px; align-items: center; }
   .ico { width: 32px; height: 32px; flex: none; border-radius: 10px; background: var(--amber-tint); display: flex; align-items: center; justify-content: center; }
   .b-text { flex: 1; font-size: 13px; line-height: 1.4; }
+  .b-start { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+  .b-start .input { flex: 1; min-width: 0; }
 </style>

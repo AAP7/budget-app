@@ -69,6 +69,22 @@ export function hostingRepo(loc: { hostname: string; pathname: string } | undefi
 }
 
 /**
+ * The repo this build of the app came from ('owner/repo', set as VITE_APP_REPO by the deploy
+ * workflow). Needed when the app is served from a custom domain, where the address no longer
+ * says which repo publishes it.
+ */
+export function builtFromRepo(v: unknown = import.meta.env?.VITE_APP_REPO): { owner: string; repo: string } | null {
+  if (typeof v !== 'string') return null;
+  const m = /^([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)$/.exec(v.trim());
+  return m ? { owner: m[1], repo: m[2] } : null;
+}
+
+/** The repo that publishes this app: from a github.io address, else from the build. */
+export function appRepo(): { owner: string; repo: string } | null {
+  return hostingRepo() ?? builtFromRepo();
+}
+
+/**
  * Refuse sync settings that would put the whole budget at risk if the token leaked:
  * - only fine-grained tokens (github_pat_…): a classic token reaches every repo the person owns;
  * - only private repos: the files are encrypted, but nobody else should be able to copy them;
@@ -80,7 +96,7 @@ export async function checkSyncTarget(
   owner: string,
   repo: string,
   token: string,
-  host: { owner: string; repo: string } | null = hostingRepo(),
+  host: { owner: string; repo: string } | null = appRepo(),
 ): Promise<void> {
   if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(token.trim())) {
     throw new Error('Use a fine-grained sync key (it starts with github_pat_) that can only reach your budget repo. Older "classic" tokens can reach all your repos.');
@@ -322,8 +338,19 @@ export class SyncService {
     if (!this.#rec) return;
     // Forget our own upload history too: the next round re-reads our folder as it is now, adopts it,
     // and re-uploads anything of ours that went missing (if the alarm was about this device).
-    this.#rec.local = { lastPushedSeq: 0, myFileSeq: 0, myLastHash: '', seen: {} };
+    this.#rec.local = emptySyncState();
     this.alarm = null;
+    await this.#save();
+  }
+
+  /**
+   * Call after the local change log was replaced (backup restore). The old cursors describe a
+   * log that no longer exists: changes from other devices it held would never be downloaded
+   * again. Start over so the next round re-reads every device's files and re-uploads ours.
+   */
+  async resetAfterRestore() {
+    if (!this.#rec) return;
+    this.#rec.local = emptySyncState();
     await this.#save();
   }
 }

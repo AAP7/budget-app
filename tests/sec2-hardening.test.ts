@@ -12,9 +12,9 @@ vi.stubGlobal('document', doc);
 vi.stubGlobal('location', { hash: '#/', href: 'https://example.invalid/', hostname: 'localhost', pathname: '/' });
 afterAll(() => vi.unstubAllGlobals());
 
-const { SyncService, joinWithRepo, checkSyncTarget, hostingRepo } = await import('../src/ui/lib/sync.svelte');
+const { SyncService, joinWithRepo, checkSyncTarget, hostingRepo, builtFromRepo } = await import('../src/ui/lib/sync.svelte');
 const { parseBackup } = await import('../src/ui/lib/backup');
-const { app, IDLE_LOCK_MS } = await import('../src/ui/app.svelte');
+const { app, IDLE_LOCK_MS } = await import('../src/ui/session.svelte');
 const { createVault } = await import('../src/ui/lib/vault');
 
 const GOOD = 'github_pat_11ABCDEFG0123456789_abcdefghijklmnop';
@@ -39,6 +39,13 @@ describe('sync target checks', () => {
     expect(hostingRepo({ hostname: 'aap7.github.io', pathname: '/budget-app/' })).toEqual({ owner: 'aap7', repo: 'budget-app' });
     expect(hostingRepo({ hostname: 'aap7.github.io', pathname: '/' })).toEqual({ owner: 'aap7', repo: 'aap7.github.io' });
     expect(hostingRepo({ hostname: 'localhost', pathname: '/' })).toBeNull();
+  });
+
+  it('on a custom domain, falls back to the repo the app was built from', () => {
+    expect(builtFromRepo('AAP7/budget-app')).toEqual({ owner: 'AAP7', repo: 'budget-app' });
+    expect(builtFromRepo(undefined)).toBeNull();
+    expect(builtFromRepo('not a repo')).toBeNull();
+    expect(SOURCES['../.github/workflows/deploy.yml']).toContain('VITE_APP_REPO: ${{ github.repository }}');
   });
 
   it('refuses classic or malformed tokens (they can reach every repo)', async () => {

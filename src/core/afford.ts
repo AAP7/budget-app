@@ -10,6 +10,8 @@ import {
   goalRow,
   mainChequing,
   monthSummary,
+  planBorrow,
+  type BorrowPlan,
 } from './money';
 import type { Cents, Goal, ID, ISODate, State, YearMonth } from './types';
 
@@ -32,6 +34,8 @@ export interface AffordOption {
   monthly?: Cents;
   /** goal: the month the new goal should be reached. */
   targetMonth?: YearMonth;
+  /** from-goal when borrowing: the goal's new `borrowed` record (add a reason when saving). */
+  borrowed?: BorrowPlan['borrowed'];
 }
 
 export interface LowestBalance {
@@ -88,13 +92,24 @@ export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBa
     const d = b.dueDate < today ? today : b.dueDate;
     unpaidByDate.set(d, (unpaidByDate.get(d) ?? 0) + b.planned);
   }
-  const bills = activeCategories(s, 'bills');
-  const everyday = everydayBudgetOf(s);
+  // Bills and everyday budget as each month sees them: a temporary (spread) bill counts only from
+  // its start month through its end month. `s` must not be pre-filtered to one month for this.
+  const monthPlan = new Map<YearMonth, { bills: ReturnType<typeof activeCategories>; everyday: Cents }>();
+  const planFor = (ym: YearMonth) => {
+    let p = monthPlan.get(ym);
+    if (!p) {
+      const sm = stateForMonth(s, ym);
+      p = { bills: activeCategories(sm, 'bills'), everyday: everydayBudgetOf(sm) };
+      monthPlan.set(ym, p);
+    }
+    return p;
+  };
 
   let bal = (acct?.balance ?? 0) - amount;
   let low = { balance: Infinity, date: today };
   for (let d = today; d <= until; d = addDays(d, 1)) {
     const ym = monthOf(d);
+    const { bills, everyday } = planFor(ym);
     if (d > today) bal += perPay * paysOn(d);
     if (ym === thisMonth) bal -= unpaidByDate.get(d) ?? 0;
     else for (const b of bills) if (billDueDate(b, ym) === d) bal -= b.monthlyBudget;
@@ -118,6 +133,8 @@ function emergencyGoal(goals: Goal[]): Goal | null {
 }
 
 export function affordCheck(s: State, today: ISODate, amount: Cents): AffordResult {
+  // The projection looks into later months, so it gets the unfiltered state.
+  const all = s;
   s = stateForMonth(s, monthOf(today));
   amount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
   const locale = s.settings.locale;
@@ -131,7 +148,7 @@ export function affordCheck(s: State, today: ISODate, amount: Cents): AffordResu
   const endText = formatDate(m.monthEnd, 'short', locale);
   const monthName = formatDate(m.month, 'month', locale);
   const nextMonthName = formatDate(addMonths(m.month, 1), 'month', locale);
-  const lowest = projectLowest(s, today, amount);
+  const lowest = projectLowest(all, today, amount);
   const goals = activeGoals(s);
   const base = { amount, lowest, safeBefore: safe, safeAfter, perDayAfter };
 
@@ -239,22 +256,20 @@ export function affordCheck(s: State, today: ISODate, amount: Cents): AffordResu
   const ef = emergencyGoal(goals);
   if (ef && ef.saved >= amount) {
     const payback = ceilDollars(amount / 6);
-    const months = Math.ceil(amount / payback);
-    // Pay-back starts after any current pay-back finishes.
-    const busy = ef.borrowed && ef.borrowed.monthly > 0 ? Math.ceil(ef.borrowed.amount / ef.borrowed.monthly) : 0;
-    const start = addMonths(m.month, 1 + busy);
-    const doneMonth = addMonths(start, months - 1);
-    const after = busy
-      ? ` once the current pay-back ends in ${formatDate(addMonths(start, -1), 'month', locale)}`
-      : ` starting ${formatDate(start, 'month', locale)}`;
+    const plan = planBorrow(ef.borrowed, amount, payback, m.month);
+    const done = formatDate(plan.doneMonth, diffMonths(m.month, plan.doneMonth) <= 11 ? 'month' : 'monthYear', locale);
     options.push({
       title: `Borrow from ${ef.name}`,
       tag: 'Pay back',
-      body: `Pay it back at ${$(payback)} a month${after}, done by ${formatDate(doneMonth, 'month', locale)}.`,
+      body: plan.stacked
+        ? // A pay-back is already running: they run together, so say what the person will really pay.
+          `Pay it back at ${$(payback)} a month on top of your current pay-back (${$(plan.borrowed.monthly)} a month in all), done by ${done}.`
+        : `Pay it back at ${$(payback)} a month starting ${formatDate(plan.borrowed.start, 'month', locale)}, done by ${done}.`,
       best: false,
       action: 'from-goal',
       goalId: ef.id,
       monthly: payback,
+      borrowed: plan.borrowed,
     });
   }
   return {

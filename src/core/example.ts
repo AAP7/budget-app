@@ -46,9 +46,9 @@ const goals: Goal[] = [
     target: $(9000),
     saved: $(4200),
     targetMonth: '2027-12',
-    // $400 a month goes in: $240 of new savings + the $160 tire pay-back (done in April).
+    // $400 a month goes in: $240 of new savings + the $160 tire pay-back ($800, December to April).
     monthly: $(240),
-    borrowed: { amount: $(640), monthly: $(160), reason: 'Car tires' },
+    borrowed: { amount: $(800), monthly: $(160), reason: 'Car tires', start: '2026-12' },
   },
   { id: 'ex-goal-lisbon', name: 'Trip to Lisbon', target: $(2500), saved: $(900), targetMonth: '2027-08', monthly: $(200) },
   { id: 'ex-goal-laptop', name: 'New laptop', target: $(1400), saved: 0, targetMonth: '2027-06', monthly: $(200) },

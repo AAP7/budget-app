@@ -125,6 +125,26 @@ describe('lowest balance projection', () => {
     // Rent for December already passed and is unpaid → counted today.
     expect(low).toMatchObject({ balance: 50000 - 10000 - 120000, date: '2026-12-10', belowZero: true });
   });
+
+  it('temporary bills count only in their own months, also through affordCheck', () => {
+    const base = {
+      monthlyPay: 0,
+      payDays: [15],
+      accounts: [{ id: 'chq', openingBalance: 100000, balanceDate: '2026-12-01' }],
+    };
+    // A spread that starts next month is charged on its January and February due days
+    // (projection runs Dec 20 → Feb 14, the day before the payday after next)…
+    const starts = world({ ...base, categories: [{ id: 'p', name: 'Phone (3 payments)', group: 'bills', monthlyBudget: 30000, dueDay: 5, startMonth: '2027-01', endMonth: '2027-03' }] });
+    expect(projectLowest(starts, '2026-12-20', 0)).toMatchObject({ balance: 40000, date: '2027-02-05', until: '2027-02-14' });
+    expect(affordCheck(starts, '2026-12-20', 0).lowest).toMatchObject({ balance: 40000, date: '2027-02-05' });
+    // …and one that ended this month is not charged again in January.
+    const ended = world({
+      ...base,
+      categories: [{ id: 'p', name: 'Phone (3 payments)', group: 'bills', monthlyBudget: 30000, dueDay: 5, startMonth: '2026-10', endMonth: '2026-12' }],
+      txns: [{ categoryId: 'p', amount: -30000, date: '2026-12-05', accountId: 'other' }],
+    });
+    expect(affordCheck(ended, '2026-12-20', 0).lowest.balance).toBe(100000);
+  });
 });
 
 describe('paycheck receipt', () => {

@@ -2,11 +2,11 @@
   import TopBar from '../components/TopBar.svelte';
   import Icon from '../components/Icon.svelte';
   import PinPad from '../components/PinPad.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { toast } from '../toast.svelte';
   import { syncService, plainError } from '../lib/sync.svelte';
   import { downloadBackup, lastBackupAt } from '../lib/backup';
-  import { markRecoveryChecked, setNewPin, unlockWithPin, MAX_PIN_TRIES } from '../lib/vault';
+  import { markRecoveryChecked, setNewPin, unlockWithPin, MAX_PIN_TRIES, NEW_PIN_MIN, PIN_MAX } from '../lib/vault';
   import { APP_VERSION } from '../lib/version';
   import { date } from '../lib/fmt';
   import { formatAgo, plural } from '../../core/format';
@@ -331,9 +331,9 @@
       <button type="button" class="row as-btn" onclick={() => { changingPin = 'current'; pin = ''; pinError = ''; }}><span class="grow">Change PIN</span><Icon name="chevron" size={16} stroke="#59616A" /></button>
     {:else}
       <div class="pin-box">
-        <p class="small">{changingPin === 'current' ? 'Your current PIN' : changingPin === 'new' ? 'New PIN (6 or more digits)' : 'Type the new PIN again'}</p>
+        <p class="small">{changingPin === 'current' ? 'Your current PIN' : changingPin === 'new' ? 'New PIN (8 or more digits)' : 'Type the new PIN again'}</p>
         <p class="error" role="alert">{pinError}</p>
-        {#key changingPin}<PinPad bind:value={pin} disabled={pinBusy} onsubmit={onPin} label={changingPin === 'current' ? 'Current PIN' : 'New PIN'} />{/key}
+        {#key changingPin}<PinPad bind:value={pin} disabled={pinBusy} min={changingPin === 'current' ? 6 : NEW_PIN_MIN} max={PIN_MAX} onsubmit={onPin} label={changingPin === 'current' ? 'Current PIN' : 'New PIN'} />{/key}
         <button type="button" class="btn ghost" onclick={cancelPin}>Cancel</button>
       </div>
     {/if}

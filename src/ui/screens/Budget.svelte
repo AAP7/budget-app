@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
-  import { app } from '../app.svelte';
+  import { app } from '../session.svelte';
   import { href } from '../router.svelte';
   import { money, dollars, date, width } from '../lib/fmt';
   import { monthSummary, allocations } from '../../core/money';

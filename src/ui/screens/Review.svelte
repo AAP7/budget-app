@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { href } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, date } from '../lib/fmt';

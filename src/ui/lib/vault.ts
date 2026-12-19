@@ -7,6 +7,14 @@ import {
 import { kvGet, kvSet } from './kv';
 
 export const MAX_PIN_TRIES = 5;
+/**
+ * Shortest PIN a person may choose. Each try is slowed down, but someone who copies this device's
+ * stored data can try PINs away from the app, where the 5-try limit does not apply: 8 digits
+ * means 100 times as many to try as 6. Older 6-digit PINs still unlock.
+ */
+export const NEW_PIN_MIN = 8;
+/** Longest PIN the pad accepts. */
+export const PIN_MAX = 16;
 
 export interface VaultRecord {
   v: 1;

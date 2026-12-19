@@ -2,12 +2,12 @@
   import TopBar from '../components/TopBar.svelte';
   import MoneyField from '../components/MoneyField.svelte';
   import Icon from '../components/Icon.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { router, href } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, dollars } from '../lib/fmt';
   import { downloadBackup, parseBackup, openBackup, NeedsCode, type BackupFile } from '../lib/backup';
-  import { plainError } from '../lib/sync.svelte';
+  import { plainError, syncService } from '../lib/sync.svelte';
   import { activeCategories, accountBalances, resolveCategory } from '../../core/money';
   import { normalizeRecoveryCode } from '../../core/crypto';
   import { randomId } from '../../core/ids';
@@ -147,6 +147,9 @@
     try {
       const ops = await openBackup(restoreFile, app.key!, restoreNeedsCode ? restoreCode : undefined);
       await store().replaceAll(ops);
+      // The sync cursors described the old log: start over so changes from other devices
+      // since the backup are downloaded again instead of being skipped as already seen.
+      await syncService.resetAfterRestore();
       toast.show(`Restored the backup from ${restoreFile.createdAt.slice(0, 10)}.`);
       restoreFile = null;
       restoreConfirm = false;
@@ -282,7 +285,16 @@
       <button type="button" class="btn" onclick={backupNow}>Save a backup file</button>
       <label class="field"><span>Restore from a backup file</span><input type="file" accept=".json,application/json" onchange={pickRestore} class="file" /></label>
       {#if restoreFile}
-        <p class="notice amber">Restoring replaces everything on this device with the backup from {restoreFile.createdAt.slice(0, 10)}. Synced devices will receive it too.</p>
+        {#if syncService.configured}
+          <p class="notice amber">
+            Restoring replaces what's on this device with the backup from {restoreFile.createdAt.slice(0, 10)}. Sync is on, so
+            it brings back anything in the backup that's missing, but it can't undo changes: everything saved in your sync repo
+            since then, from this device or your others, comes back on the next sync. To start over from the backup alone,
+            turn sync off on every device first.
+          </p>
+        {:else}
+          <p class="notice amber">Restoring replaces everything on this device with the backup from {restoreFile.createdAt.slice(0, 10)}.</p>
+        {/if}
         {#if restoreNeedsCode}
           <label class="field"><span>Recovery Kit code for that backup</span>
             <input class="input mono" bind:value={restoreCode} onblur={() => (restoreCode = normalizeRecoveryCode(restoreCode))} autocomplete="off" spellcheck="false" />

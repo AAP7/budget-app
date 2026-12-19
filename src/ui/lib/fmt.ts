@@ -1,6 +1,6 @@
 // Formatting bound to the person's currency/locale settings.
 import { formatMoney, formatDollars, formatDate, type DateStyle, type MoneyOptions } from '../../core/format';
-import { app } from '../app.svelte';
+import { app } from '../session.svelte';
 
 const opts = (): MoneyOptions => ({ currency: app.state.settings.currency || 'CAD', locale: app.state.settings.locale || 'en-CA' });
 

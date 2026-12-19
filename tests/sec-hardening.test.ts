@@ -212,6 +212,38 @@ describe('sync service', () => {
     storeA.close();
     storeB.close();
   });
+
+  it('after restoring an older backup, changes from other devices since then come back on the next sync', async () => {
+    const { key, code } = await createVault('123456');
+    const repo = fakeRepo();
+    const storeA = await openStore({ dbName: 'sec-restore-a', deviceId: 'devA', key });
+    const a = new SyncService();
+    a.makeTransport = () => repo;
+    await a.attach(storeA, key);
+    await storeA.put('txns', { id: 't1', date: '2026-12-18', amount: -100, payee: 'One', accountId: 'x', categoryId: null, reviewed: true });
+    await a.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', code);
+    const backup = await storeA.exportAll(); // the backup holds t1 only
+
+    const keyB = await unwrapWithRecovery((await loadVault())!.recovery, code);
+    const storeB = await openStore({ dbName: 'sec-restore-b', deviceId: 'devB', key: keyB });
+    const b = new SyncService();
+    b.makeTransport = () => repo;
+    await b.attach(storeB, keyB);
+    await b.saveConfig({ owner: 'me', repo: 'r', token: 'tok', deviceName: 'PC' });
+    await storeB.put('txns', { id: 't2', date: '2026-12-18', amount: -200, payee: 'Two', accountId: 'x', categoryId: null, reviewed: true });
+    expect(await b.syncNow()).toBe(true);
+    expect(await a.syncNow()).toBe(true);
+    expect(storeA.state().txns.t2).toBeDefined();
+
+    await storeA.replaceAll(backup);
+    expect(storeA.state().txns.t2).toBeUndefined();
+    await a.resetAfterRestore();
+    expect(await a.syncNow()).toBe(true);
+    expect(Object.keys(storeA.state().txns).sort()).toEqual(['t1', 't2']);
+    for (const s of [a, b]) s.detach();
+    storeA.close();
+    storeB.close();
+  });
 });
 
 describe('rate limits', () => {
