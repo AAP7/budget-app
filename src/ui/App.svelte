@@ -17,6 +17,7 @@
   import Sync from './screens/Sync.svelte';
   import Settings from './screens/Settings.svelte';
   import Import from './screens/Import.svelte';
+  import Month from './screens/Month.svelte';
 
   onMount(() => {
     void app.init();
@@ -45,6 +46,7 @@
       {:else if name === 'sync'}<Sync />
       {:else if name === 'settings'}<Settings />
       {:else if name === 'import'}<Import />
+      {:else if name === 'month'}<Month />
       {/if}
     </main>
     {#if TABBED.has(name) || name === 'lock' || name === 'onboarding'}
