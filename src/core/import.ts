@@ -81,10 +81,10 @@ type HintKey = 'date' | 'payee' | 'amount' | 'debit' | 'credit' | 'memo' | 'stat
 const HEADER_HINTS: Record<HintKey, RegExp> = {
   date: /^(transaction |trans\.? |posted |posting |value |booking |effective )?date|^date|^posted$/i,
   payee: /payee|^description$|^transaction description$|merchant|^name$|^details$|^transaction details$|^particulars$|narrative|^transaction$|^description\b/i,
-  amount: /^(cad |transaction )?amount|^amount|^value$|^cad\$?$/i,
+  amount: /^(cad |transaction )?amount|^amount|^value$|^cad\$?$|^net( cash)? amount$/i,
   debit: /^debits?$|debit amount|withdraw|money out|paid out|^out$/i,
   credit: /^credits?$|credit amount|deposit|money in|paid in|^in$/i,
-  memo: /sub-?\s?description|^description 2$|^memo$|^details 2$|^extended description$/i,
+  memo: /sub-?\s?description|^description 2$|^memo$|^details 2$|^extended description$|^activity sub-?\s?type$/i,
   status: /^(transaction )?status$|^state$/i,
   direction: /type of transaction|^transaction type$|^type$|^dr\/cr$|^cr\/dr$|^debit\/credit$|^credit\/debit$/i,
 };
@@ -105,7 +105,10 @@ export function guessMapping(headers: string[]): CsvMapping {
   const debit = find('debit', taken);
   const credit = find('credit', taken);
   const amount = find('amount', taken);
-  const payee = find('payee', taken);
+  // A plain "Description" or "Payee" column beats a "Transaction" code column (Wealthsimple statements).
+  const best = names.findIndex((h, idx) => !taken.has(idx) && /^(transaction )?description$|^payee$/.test(h));
+  if (best >= 0) taken.add(best);
+  const payee = best >= 0 ? best : find('payee', taken);
   const hasHeader = date >= 0 || payee >= 0 || amount >= 0 || debit >= 0;
   if (!hasHeader) {
     // Headerless file (e.g. some bank exports): guess from the values of this first row.
@@ -572,9 +575,12 @@ export function csvToRows(table: string[][], mapping: CsvMapping, opts: ImportOp
     }
     if (amount === null) return errors.push({ line, reason: 'no amount' });
     if (mapping.negate) amount = -amount;
+    const kind = mapping.direction !== undefined && mapping.direction >= 0 ? cell(r, mapping.direction) : '';
     const main = cell(r, mapping.payee);
     const extra = cell(r, mapping.memo);
-    const text = extra && extra !== main ? `${main} ${extra}` : main;
+    // An e-transfer row's payee is a person's name (Wealthsimple puts it in its own column): never read it.
+    const text = /e-?\s?transfer|interac/i.test(kind) ? `E-transfer ${amount > 0 ? 'received' : 'sent'}`
+      : extra && extra !== main ? `${main} ${extra}` : main;
     rows.push({ date, amount, payee: scrubRow(text, amount, opts.ownerWords, removed.rows) });
   });
   return { rows, errors, dateFormat: fmt, removed };

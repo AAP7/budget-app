@@ -12,7 +12,7 @@ import { randomId } from './ids';
 import { planImport, toTxns, type ImportPlan, type ImportRow } from './import';
 import { monthlyFromPaycheck } from './money';
 import { foldWord, guardText, guardTyped, looksIdentifying, scrubDescription, scrubDetailed } from './privacy';
-import { BUILTIN_RULES, normalizePayee, ruleTextMatches } from './rules';
+import { BUILTIN_RULES, matchingRule, normalizePayee, ruleTextMatches } from './rules';
 import type { Account, AccountKind, Category, CategoryGroup, Cents, Goal, ID, ISODate, PaySchedule, Rule, State, Txn, YearMonth } from './types';
 import type { Store } from './store';
 
@@ -1033,7 +1033,13 @@ function planGoals(
 
 // ------------------------------------------------------------------ commit
 
-export interface LedgerResult { categories: number; budgets: number; rules: number; goals: number; accounts: number; txns: number; matched: number; pay: boolean }
+export interface LedgerResult {
+  categories: number; budgets: number; rules: number; goals: number; accounts: number; txns: number; matched: number; pay: boolean;
+  /** Transactions already here, still to check, that took Ledger's category. */
+  filled: number;
+  /** Transactions still to check that a rule now gives a category guess. */
+  guessed: number;
+}
 
 /**
  * Save a plan in one batch. Rows already saved are skipped, so committing the same plan twice
@@ -1041,7 +1047,7 @@ export interface LedgerResult { categories: number; budgets: number; rules: numb
  */
 export async function commitLedgerImport(store: Store, plan: LedgerPlan): Promise<LedgerResult> {
   const o = plan.opts;
-  const res: LedgerResult = { categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false };
+  const res: LedgerResult = { categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false, filled: 0, guessed: 0 };
   await store.batch(async () => {
     const s = store.state();
     const catIds = new Set(Object.keys(s.categories));
@@ -1100,6 +1106,28 @@ export async function commitLedgerImport(store: Store, plan: LedgerPlan): Promis
         if (store.state().txns[m.existing.id]?.importKey === m.merged.importKey) continue;
         await store.patch('txns', m.existing.id, { importKey: m.merged.importKey });
         res.matched++;
+      }
+      // The same bank rows imported here before (from a bank file) and still waiting in Review:
+      // Ledger already sorted them, so take its category. Anything you checked yourself stays.
+      const byKey = new Map<string, Txn>();
+      for (const t of Object.values(store.state().txns)) if (t.importKey && !t.deleted) byKey.set(t.importKey, t);
+      const ledgerRows = [...plan.txns.plan.duplicates, ...plan.txns.plan.matched.map((m) => m.incoming)];
+      for (const d of ledgerRows) {
+        const here = d.importKey ? byKey.get(d.importKey) : undefined;
+        if (!here || here.reviewed || here.splits?.length || !d.reviewed || !d.categoryId || !catIds.has(d.categoryId)) continue;
+        await store.patch('txns', here.id, { categoryId: d.categoryId, reviewed: true, ...(d.oneOff ? { oneOff: true } : {}) });
+        res.filled++;
+      }
+    }
+    // Rules that just came over also guess for transactions already waiting in Review.
+    if (o.rules) {
+      const now = store.state();
+      for (const t of Object.values(now.txns)) {
+        if (t.reviewed || t.deleted || t.categoryId || t.splits?.length) continue;
+        const r = matchingRule(now, t.payee);
+        if (!r) continue;
+        await store.patch('txns', t.id, { categoryId: r.categoryId });
+        res.guessed++;
       }
     }
     if (o.pay && plan.pay) {

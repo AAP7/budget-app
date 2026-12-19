@@ -382,6 +382,45 @@ describe('transactions', () => {
   });
 });
 
+describe('bank files first, then Ledger', () => {
+  it('rows already imported and waiting in Review take Ledger\'s category; rows you checked stay; rules guess the rest', async () => {
+    const store = await openStore({ dbName: dbName() });
+    await store.put('accounts', { id: 'chq', name: 'Chequing', kind: 'chequing', openingBalance: 0 });
+    const bank = 'Date,Description,Sub-description,Amount\n' +
+      '2026-12-11,SHELL C12345,,-48.00\n2026-12-05,POS PURCHASE,FRESHCO #1234 HALIFAX NS,-62.15\n2026-12-05,POS PURCHASE,FRESHCO #1234 HALIFAX NS,-62.15\n' +
+      '2026-12-01,MAPLE PROPERTY MGMT,,-1500.00\n2026-12-15,FRESHCO 99,,-10.00\n';
+    const t = parseCSV(bank);
+    await commitImport(store, planImport(store.state(), await toTxns(csvToRows(t, guessMapping(t[0])).rows, 'chq')));
+    const before = Object.values(store.state().txns);
+    expect(before).toHaveLength(5);
+    expect(before.every((x) => !x.reviewed && !x.categoryId)).toBe(true);
+    // You already checked the Shell one yourself, into a category of your own.
+    await store.put('categories', { id: 'car', name: 'Car', group: 'everyday', monthlyBudget: 0 });
+    const shell = before.find((x) => x.payee.startsWith('Shell'))!;
+    await store.patch('txns', shell.id, { categoryId: 'car', reviewed: true });
+
+    const p = await planLedgerImport(store.state(), parse(), opts({ transactions: true, accountMap: { 'bk-4821': 'chq' } }));
+    const res = await commitLedgerImport(store, p);
+    const s = store.state();
+    const cat = (id: string | null | undefined) => (id ? s.categories[id]?.name : null);
+    const rows = Object.values(s.txns).filter((x) => x.accountId === 'chq' && !x.deleted);
+    const fresh = rows.filter((x) => x.payee.startsWith('Freshco') && x.amount === -6215);
+    expect(fresh).toHaveLength(2);
+    for (const x of fresh) expect([cat(x.categoryId), x.reviewed]).toEqual(['Groceries', true]);
+    const rent = rows.find((x) => x.amount === -150000)!;
+    expect([cat(rent.categoryId), rent.reviewed]).toEqual(['Rent', true]);
+    expect(s.txns[shell.id]).toMatchObject({ categoryId: 'car', reviewed: true });
+    // A December row Ledger never saw: a Ledger rule guesses it, and it still waits for a check.
+    const late = rows.find((x) => x.amount === -1000)!;
+    expect([cat(late.categoryId), late.reviewed]).toEqual(['Groceries', false]);
+    expect(res.filled).toBe(3);
+    expect(res.guessed).toBe(1);
+    // No bank row came in twice.
+    expect(rows.filter((x) => x.amount === -150000)).toHaveLength(1);
+    store.close();
+  });
+});
+
 describe('conflicts and running twice', () => {
   it('categories merge by name and keep your group and budget; one toggle uses Ledger budgets where they differ', async () => {
     const s = world({ categories: [{ id: 'mine', name: 'groceries', group: 'everyday', monthlyBudget: 30000 }, { id: 'rent', name: 'RENT', group: 'bills', monthlyBudget: 150000 }] });
@@ -429,11 +468,11 @@ describe('conflicts and running twice', () => {
     const snap = JSON.stringify(store.state());
     const ops = store.opCount();
 
-    expect(await commitLedgerImport(store, p)).toEqual({ categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false });
+    expect(await commitLedgerImport(store, p)).toEqual({ categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false, filled: 0, guessed: 0 });
     const again = await planLedgerImport(store.state(), parse(), o);
     expect(again.txns.plan.fresh).toEqual([]);
     expect(again.accounts.create).toEqual([]);
-    expect(await commitLedgerImport(store, again)).toEqual({ categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false });
+    expect(await commitLedgerImport(store, again)).toEqual({ categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false, filled: 0, guessed: 0 });
     expect(JSON.stringify(store.state())).toBe(snap);
     expect(store.opCount()).toBe(ops);
     // The pay-back landed once.
@@ -614,7 +653,7 @@ describe('your own setup is never overwritten', () => {
     await commitLedgerImport(store, p);
     const snap = JSON.stringify(store.state());
     const ops = store.opCount();
-    const zero = { categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false };
+    const zero = { categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false, filled: 0, guessed: 0 };
     expect(await commitLedgerImport(store, p)).toEqual(zero);
     expect(await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), o))).toEqual(zero);
     expect(JSON.stringify(store.state())).toBe(snap);

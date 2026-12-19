@@ -84,7 +84,7 @@
   // ---- Bring over from Ledger (its "Download backup" file). Read in memory only.
   let ledger = $state.raw<LedgerData | null>(null);
   let lp = $state.raw<LedgerPlan | null>(null);
-  let inc = $state({ categories: true, rules: true, goals: true, transactions: false, pay: false, budgets: false });
+  let inc = $state({ categories: true, rules: true, goals: true, transactions: true, pay: false, budgets: false });
   let accountMap = $state<Record<string, string>>({});
   let staysOpen = $state(false);
   let planSeq = 0;
@@ -135,7 +135,7 @@
     accountMap = {};
     staysOpen = false;
     // Pay comes over unless you already set a pay schedule here.
-    inc = { categories: true, rules: true, goals: true, transactions: false, pay: !hasPay, budgets: false };
+    inc = { categories: true, rules: true, goals: true, transactions: true, pay: !hasPay, budgets: false };
     kind = 'ledger';
   }
 
@@ -154,7 +154,8 @@
         const newest = lp.txns.to ?? app.today;
         await setImportInfo({ date: newest, added: res.txns, duplicates: lp.txns.plan.duplicates.length, matched: res.matched });
       }
-      toast.show('Brought over from Ledger.');
+      const sorted = res.filled + res.guessed;
+      toast.show(sorted ? `Brought over from Ledger. Sorted ${sorted.toLocaleString()} ${sorted === 1 ? 'transaction' : 'transactions'} waiting in Review.` : 'Brought over from Ledger.');
       const toReview = res.txns > 0 && lp.txns.plan.fresh.some((t) => !t.reviewed);
       ledger = null;
       lp = null;
