@@ -1,5 +1,5 @@
 // "Can I afford it?" — a verdict, options, and the lowest chequing balance ahead.
-import { addDays, addMonths, dayInMonth, daysInMonth, diffMonths, monthOf, nextPayDate, parts } from './dates';
+import { addDays, addMonths, daysInMonth, diffMonths, monthOf, nextPayDate, parts, paychecksOn } from './dates';
 import { formatDate, formatDollars, plural } from './format';
 import { stateForMonth } from './spread';
 import {
@@ -12,6 +12,7 @@ import {
   monthSummary,
   planBorrow,
   type BorrowPlan,
+  usualPaycheck,
 } from './money';
 import type { Cents, Goal, ID, ISODate, State, YearMonth } from './types';
 
@@ -75,16 +76,13 @@ const ceilDollars = (c: Cents) => Math.ceil(c / 100) * 100;
  */
 export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBalance {
   const acct = mainChequing(s);
-  const payDays = s.plan.payDays ?? [];
-  const next = nextPayDate(today, payDays);
-  const after = next ? nextPayDate(next, payDays) : null;
+  const next = nextPayDate(today, s.plan);
+  const after = next ? nextPayDate(next, s.plan) : null;
   const until = after ? addDays(after, -1) : addDays(today, 30);
 
-  // One paycheck per entry in payDays; two entries that clamp to the same date (30 and 31 in
-  // February) both pay on that date.
-  const uniqueDays = [...new Set(payDays)];
-  const perPay = uniqueDays.length ? Math.round((Number.isFinite(s.plan.monthlyPay) ? s.plan.monthlyPay : 0) / uniqueDays.length) : 0;
-  const paysOn = (d: ISODate) => uniqueDays.filter((p) => dayInMonth(monthOf(d), p) === d).length;
+  // The usual paycheck on each real pay date. Days of the month count one paycheck per listed
+  // day, so two that clamp to the same date (30 and 31 in February) both pay on that date.
+  const perPay = usualPaycheck(s.plan);
   const thisMonth = monthOf(today);
   const sum = monthSummary(s, today);
   const unpaidByDate = new Map<ISODate, Cents>();
@@ -110,7 +108,7 @@ export function projectLowest(s: State, today: ISODate, amount: Cents): LowestBa
   for (let d = today; d <= until; d = addDays(d, 1)) {
     const ym = monthOf(d);
     const { bills, everyday } = planFor(ym);
-    if (d > today) bal += perPay * paysOn(d);
+    if (d > today) bal += perPay * paychecksOn(d, s.plan);
     if (ym === thisMonth) bal -= unpaidByDate.get(d) ?? 0;
     else for (const b of bills) if (billDueDate(b, ym) === d) bal -= b.monthlyBudget;
     // Cumulative rounding so a month's daily amounts add up to the budget exactly.

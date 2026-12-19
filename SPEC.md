@@ -120,18 +120,35 @@ export function accountBalances(s: State): { account: Account; balance: Cents }[
   for a want; show its new saved and the extra per month, on top of its monthly + any pay-back, to stay on track).
 - no: options: save up (new goal at ~ (amount/3) per month, target = 3 months), spread over 3 months, borrow from emergency-type goal (largest saved).
 - lowest: project the chequing account balance day by day from today to the day before the payday after next:
-  start = chequing balance; subtract the purchase today; add paychecks (monthlyPay / payDays.length on each pay day);
+  start = chequing balance; subtract the purchase today; add the usual paycheck (monthlyPay ÷ paychecksPerMonth) on each
+  real pay date from the schedule (days of the month: one paycheck per listed day, even when two clamp to one date);
   subtract unpaid bills on their due days and next month's bills on their due days; subtract perDay-based
   everyday spending (everydayBudget / daysInMonth per day). Return the minimum.
 Copy must be plain, warm and short. Money formatted with format.ts.
 
+## Pay schedule (src/core/dates.ts, types.ts `PaySchedule`)
+
+`plan.schedule` (optional): weekly / biweekly (every 7 / 14 days from `anchor`, any real payday, past or future),
+everyNDays (every 2–60 days from `anchor`), monthlyDays (days 1–31, 31 = last day, clamped). Absent or invalid →
+monthlyDays from `plan.payDays` (older data behaves exactly as before). Helpers take a plan, a schedule or a day list:
+`payDatesInMonth`, `nextPayDate`, `nextPayDates`, `paychecksOn(date)`, `paychecksIn(month)`, `paychecksPerMonth`
+(average: weekly 52/12, biweekly 26/12, everyNDays 365.25/12/N, monthlyDays = number of distinct days).
+monthlyPay stays the plan basis. For per-paycheck entry, monthlyPay = round(paycheck × paychecksPerMonth) and
+`plan.paycheck` keeps the typed amount. A monthlyDays schedule also writes payDays (older devices agree).
+The store validates `schedule` as one field (bad kinds, every out of range, unreal dates are refused).
+UI (Onboarding pay step, Settings → Pay): Weekly · Every 2 weeks · Twice a month · Monthly · Custom (every N days or
+on set dates), "About $X a month", and the next 3 paydays as a preview.
+
 ## Paycheck receipt (src/core/receipt.ts)
 
-`paycheckReceipt(s, txnId): Receipt` for an income txn. share = amount / monthlyPay.
+`paycheckReceipt(s, txnId): Receipt` for an income txn. share = amount / monthlyPay. expected = monthlyPay ÷ paychecksPerMonth.
+Each plan line per paycheck = monthly amount ÷ paychecksPerMonth. Repeating schedules: a paycheck beyond floor(paychecksPerMonth)
+in its month (3rd with every 2 weeks, 5th weekly; matched to the nearest scheduled payday) is `extra`: all of it is Not planned yet,
+note "3rd paycheck this month: nothing is planned for it yet. …", no suggestion, never short.
 Lines: Fixed bills (billsPlanned × share), Everyday (everydayBudget × share), To savings (per goal × share, listed in sub),
 Not planned yet (remainder). Round to whole dollars so lines sum exactly to the paycheck (put rounding in the last line).
 If the paycheck is short (less than its expected share), trim in this order: Not planned yet → savings (largest gap first) → everyday. Bills never cut. Include `short: boolean` and a note.
-`suggestion`: if notPlanned > 0 and a goal is short, suggest sending min(notPlanned, ceil(short/payDays.length)) per paycheck to that goal.
+`suggestion`: if notPlanned > 0 and a goal is short, suggest sending min(notPlanned, ceil(short/paychecksPerMonth)) per paycheck to that goal (monthlyIncrease = round(per × paychecksPerMonth)).
 `latestPaycheck(s): Txn | null`.
 
 ## Import (src/core/import.ts)
@@ -180,7 +197,7 @@ If the paycheck is short (less than its expected share), trim in this order: Not
 Svelte 5 runes. Hash routes: #/ (Home), #/review, #/add, #/afford, #/budget, #/receipt/:txnId, #/savings, #/sync, #/settings, #/import, #/onboarding, #/lock.
 Bottom tab bar on Home, Review, Budget, Savings: Home · Review · (+ Add) · Budget · Savings. Other screens have a back chevron.
 Match the mockups' layout and copy closely, but numbers come from core selectors (never hard-coded).
-First run: welcome → "Try it with example data" or "Set up my budget" (pay per month + pay days, bills with due days,
+First run: welcome → "Try it with example data" or "Set up my budget" (how often you're paid + paycheck or pay per month, bills with due days,
 everyday categories with budgets, savings goals, account balances) → create PIN → show Recovery Kit (write it down, confirm 4 chars) → Home.
 Lock screen on open and after 5 minutes hidden. Settings: currency/locale, export encrypted backup file (download), restore backup,
 CSV/OFX import, rules list, categories edit, sync setup (repo, token with link to GitHub's fine-grained token page, Recovery Kit), wipe this device.

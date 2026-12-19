@@ -1,9 +1,9 @@
 // Paycheck receipt: where every dollar of one paycheck goes.
 import { formatDollars, formatMoney } from './format';
-import { activeCategories, activeGoals, billsPlannedOf, contributionOf, everydayBudgetOf, goalRow, resolveCategory } from './money';
+import { activeCategories, activeGoals, billsPlannedOf, contributionOf, everydayBudgetOf, goalRow, resolveCategory, usualPaycheck } from './money';
 import type { Cents, ID, ISODate, State, Txn } from './types';
 import { stateForMonth } from './spread';
-import { monthOf } from './dates';
+import { addMonths, diffDays, monthOf, payDatesInMonth, payPeriodDays, payScheduleOf, paychecksPerMonth } from './dates';
 
 export interface ReceiptGoalItem {
   goalId: ID;
@@ -40,14 +40,19 @@ export interface Receipt {
   date: ISODate;
   /** The paycheck. */
   amount: Cents;
-  /** Usual paycheck: monthlyPay / number of pay days. */
+  /** Usual paycheck: monthlyPay ÷ average paychecks per month. */
   expected: Cents;
   /** amount / monthlyPay. */
   share: number;
   /** Always 4 lines in order: bills, everyday, savings, notPlanned. They sum exactly to amount. */
   lines: ReceiptLine[];
-  /** amount < expected. */
+  /** amount < expected (never for an extra paycheck, which has nothing planned to trim). */
   short: boolean;
+  /**
+   * A paycheck beyond the usual count for its month (the 3rd with pay every two weeks, the 5th
+   * weekly). The plan already counts on the usual ones, so all of it is "Not planned yet".
+   */
+  extra: boolean;
   shortBy: Cents;
   /** Plain explanation (what was trimmed when short). */
   note: string;
@@ -73,6 +78,33 @@ export function latestPaycheck(s: State): Txn | null {
   return best;
 }
 
+const ORDINALS = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th', '11th', '12th', '13th', '14th', '15th', '16th'];
+const ordinal = (n: number) => ORDINALS[n - 1] ?? `${n}th`;
+
+/**
+ * For repeating schedules: which paycheck of its month `date` is (the nearest scheduled payday,
+ * so a deposit that lands a day or two early or late still counts as that payday), and whether
+ * that month has more paychecks than the usual floor(paychecks per month). Null otherwise.
+ */
+export function extraPaycheckInfo(s: State, date: ISODate): { index: number; usual: number; inMonth: number } | null {
+  const sc = payScheduleOf(s.plan);
+  const period = payPeriodDays(sc);
+  if (period === null) return null;
+  const usual = Math.max(1, Math.floor(paychecksPerMonth(sc) + 1e-9));
+  const m = monthOf(date);
+  let best: { date: ISODate; dist: number } | null = null;
+  for (const ym of [addMonths(m, -1), m, addMonths(m, 1)]) {
+    for (const d of payDatesInMonth(ym, sc)) {
+      const dist = Math.abs(diffDays(d, date));
+      if (!best || dist < best.dist) best = { date: d, dist };
+    }
+  }
+  if (!best || best.dist > Math.floor(period / 2)) return null;
+  const dates = payDatesInMonth(monthOf(best.date), sc);
+  const index = dates.indexOf(best.date) + 1;
+  return index > usual ? { index, usual, inMonth: dates.length } : null;
+}
+
 /**
  * Split one paycheck into bills / everyday / savings / not planned, in whole dollars, with the
  * remainder (and any cents) in the last line so the lines sum exactly to the paycheck.
@@ -90,10 +122,15 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
   /** Whole dollars when whole, else with cents (so 30¢ short never reads "$0 less"). */
   const $c = (c: Cents) => formatMoney(c, fmt);
   const amount = txn.amount;
-  const n = Math.max(1, new Set(s.plan.payDays ?? []).size);
+  // Average paychecks per month: weekly 52/12, every two weeks 26/12, days of the month: how many.
+  const n = paychecksPerMonth(s.plan) > 0 ? paychecksPerMonth(s.plan) : 1;
   const monthlyPay = s.plan.monthlyPay;
-  const expected = monthlyPay > 0 ? Math.round(monthlyPay / n) : amount;
-  const planned = monthlyPay > 0;
+  const expected = monthlyPay > 0 ? usualPaycheck(s.plan) || Math.round(monthlyPay) : amount;
+  // The 3rd paycheck in a two-paycheck month (or 5th weekly): the plan already counts on the
+  // usual ones, so nothing is planned for this one.
+  const extraInfo = monthlyPay > 0 ? extraPaycheckInfo(s, txn.date) : null;
+  const extra = !!extraInfo;
+  const planned = monthlyPay > 0 && !extra;
 
   // Biggest first, so the sub lines read "rent, insurance, …".
   const byBudget = (a: { monthlyBudget: Cents; name: string }, b: { monthlyBudget: Cents; name: string }) =>
@@ -138,22 +175,23 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
   // Suggestion: give spare money to the goal that is furthest behind.
   let suggestion: ReceiptSuggestion | null = null;
   const spare = floorDollars(notPlanned);
-  if (spare > 0) {
+  if (spare > 0 && !extra) {
     const behind = activeGoals(s)
       .map((g) => goalRow(g, txn.date))
       .filter((r) => r.short > 0)
       .sort((a, b) => b.short - a.short)[0];
     if (behind) {
       const per = Math.min(spare, ceilDollars(behind.short / n));
-      const fixes = per * n >= behind.short;
+      const perMonth = Math.round(per * n);
+      const fixes = perMonth >= behind.short;
       suggestion = {
         goalId: behind.goal.id,
         goalName: behind.goal.name,
         amount: per,
-        monthlyIncrease: per * n,
+        monthlyIncrease: perMonth,
         text:
           `${$(notPlanned)} has no job yet. Send ${$(per)} of it to ${behind.goal.name} each paycheck and ` +
-          (fixes ? 'that goal is no longer short.' : `that goal gets ${$(per * n)} a month closer.`) +
+          (fixes ? 'that goal is no longer short.' : `that goal gets ${$(perMonth)} a month closer.`) +
           (per < spare ? ' The rest stays as a cushion.' : ''),
         cta: `Send ${$(per)} to ${behind.goal.name} each payday`,
       };
@@ -161,7 +199,12 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
   }
 
   let note = 'Bills always come first. If a paycheck is short, savings get trimmed before bills or everyday money.';
-  if (short) {
+  if (extraInfo) {
+    note =
+      `${ordinal(extraInfo.index)} paycheck this month: nothing is planned for it yet. ` +
+      `Most months have ${extraInfo.usual}, and your plan already counts on those, so all ${$c(amount)} is extra. ` +
+      'Give it a job: a goal, a cushion, or next month.';
+  } else if (short) {
     const parts: string[] = [];
     if (trimmed.notPlanned > 0) parts.push(`${$c(trimmed.notPlanned)} from Not planned yet`);
     if (trimmed.savings > 0) parts.push(`${$c(trimmed.savings)} from savings`);
@@ -174,26 +217,42 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
 
   const savedSub = items.length
     ? items.map((i) => `${i.name} ${$(i.amount)}`).join(' · ')
-    : 'No savings goals yet';
+    : extra && goals.length
+      ? "Covered by this month's usual paychecks"
+      : 'No savings goals yet';
   const lines: ReceiptLine[] = [
     {
       key: 'bills',
       name: 'Fixed bills',
       amount: bills,
-      sub: billCats.length ? `This paycheck's share of ${joinNames(billCats.map((c) => c.name), true)}` : 'No bills set up',
+      sub: extra
+        ? "Covered by this month's usual paychecks"
+        : billCats.length
+          ? `This paycheck's share of ${joinNames(billCats.map((c) => c.name), true)}`
+          : 'No bills set up',
     },
     {
       key: 'everyday',
       name: 'Everyday',
       amount: everyday,
-      sub: dayCats.length ? joinNames(dayCats.map((c) => c.name), false) : 'No everyday categories set up',
+      sub: extra
+        ? "Covered by this month's usual paychecks"
+        : dayCats.length
+          ? joinNames(dayCats.map((c) => c.name), false)
+          : 'No everyday categories set up',
     },
     { key: 'savings', name: 'To savings', amount: savings(), sub: savedSub, items },
     {
       key: 'notPlanned',
       name: 'Not planned yet',
       amount: notPlanned,
-      sub: suggestion ? 'Suggestion below' : notPlanned > 0 ? 'A cushion until you give it a job' : 'Every dollar has a job',
+      sub: extra
+        ? 'Extra paycheck this month'
+        : suggestion
+          ? 'Suggestion below'
+          : notPlanned > 0
+            ? 'A cushion until you give it a job'
+            : 'Every dollar has a job',
     },
   ];
 
@@ -206,6 +265,7 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
     lines,
     short,
     shortBy,
+    extra,
     note,
     suggestion,
   };

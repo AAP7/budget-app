@@ -14,11 +14,13 @@ import {
   monthStart,
   nextPayDate,
   parts,
+  paychecksPerMonth,
   weekStartOf,
+  type PaySource,
 } from './dates';
 import { formatDate, formatDollars, plural } from './format';
 import { stateForMonth } from './spread';
-import type { Account, Category, Cents, Goal, ID, ISODate, State, Txn, YearMonth } from './types';
+import type { Account, Category, Cents, Goal, ID, ISODate, Plan, State, Txn, YearMonth } from './types';
 
 // ------------------------------------------------------------------ category helpers
 
@@ -242,7 +244,7 @@ export interface MonthSummary {
   flags: Flag[];
   week: WeekSummary;
   pay: PaySplit;
-  /** Next pay date after today, from plan.payDays. */
+  /** Next pay date after today, from the plan's pay schedule. */
   nextPayday: ISODate | null;
   /** Txns not yet reviewed (all dates). */
   unreviewed: number;
@@ -287,6 +289,23 @@ function monthTotals(s: State, month: YearMonth): MonthTotals {
     }
   }
   return r;
+}
+
+// ------------------------------------------------------------------ pay
+
+/**
+ * The usual paycheck: monthlyPay ÷ average paychecks per month (0 with no pay days or no pay).
+ * monthlyPay stays the single source of truth; plan.paycheck is only what the person typed.
+ */
+export function usualPaycheck(plan: Plan): Cents {
+  const n = paychecksPerMonth(plan);
+  const pay = Number.isFinite(plan.monthlyPay) ? plan.monthlyPay : 0;
+  return n > 0 ? Math.round(pay / n) : 0;
+}
+
+/** monthlyPay from one paycheck: round(paycheck × average paychecks per month). */
+export function monthlyFromPaycheck(paycheck: Cents, src: PaySource): Cents {
+  return Number.isFinite(paycheck) ? Math.round(paycheck * paychecksPerMonth(src)) : 0;
 }
 
 /** `month` decides which borrowed pay-backs are still running (default: all that are not finished). */
@@ -433,7 +452,7 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
       total: weekFree + weekSpent,
     },
     pay: paySplit(s, month),
-    nextPayday: nextPayDate(today, s.plan.payDays),
+    nextPayday: nextPayDate(today, s.plan),
     unreviewed: unreviewedCount(s),
   };
 }

@@ -2,6 +2,8 @@
   import TopBar from '../components/TopBar.svelte';
   import MoneyField from '../components/MoneyField.svelte';
   import Icon from '../components/Icon.svelte';
+  import PayScheduleFields from '../components/PayScheduleFields.svelte';
+  import { formFromPlan, planPatchFromForm } from '../lib/payForm';
   import { app, store } from '../session.svelte';
   import { router, href } from '../router.svelte';
   import { toast } from '../toast.svelte';
@@ -16,14 +18,15 @@
   const section = router.current.query.get('section');
 
   // ---- plan
-  let pay = $state(app.state.plan.monthlyPay);
-  let payDaysText = $state(app.state.plan.payDays.join(', '));
+  let payForm = $state(formFromPlan(app.state.plan, app.today));
+  let payError = $state('');
   async function savePlan(e: SubmitEvent) {
     e.preventDefault();
-    const days = [...new Set(payDaysText.split(/[,\s]+/).map((d) => parseInt(d, 10)).filter((d) => d >= 1 && d <= 31))].sort((a, b) => a - b);
-    if (!days.length) { toast.show('Enter at least one pay day (1–31).'); return; }
-    await store().setPlan({ monthlyPay: pay, payDays: days });
-    payDaysText = days.join(', ');
+    const r = planPatchFromForm(payForm, app.today);
+    if ('error' in r) { payError = r.error; return; }
+    payError = '';
+    await store().patch('plan', 'singleton', r.patch);
+    payForm = formFromPlan(app.state.plan, app.today);
     toast.show('Pay saved.');
   }
 
@@ -170,8 +173,8 @@
   <details class="card sec" open={section === 'plan'}>
     <summary class="h2">Pay</summary>
     <form class="stack" onsubmit={savePlan}>
-      <MoneyField bind:cents={pay} label="Take-home pay per month" />
-      <label class="field"><span>Pay days (day of month, 31 = last day)</span><input class="input" bind:value={payDaysText} inputmode="numeric" /></label>
+      <PayScheduleFields bind:form={payForm} today={app.today} />
+      <p class="error" role="alert">{payError}</p>
       <button class="btn dark" type="submit">Save pay</button>
     </form>
   </details>

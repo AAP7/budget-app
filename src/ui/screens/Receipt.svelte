@@ -81,7 +81,11 @@
       </section>
     {/if}
 
-    <p class="xs muted note">{r.note}</p>
+    {#if r.extra}
+      <p class="notice green">{r.note}</p>
+    {:else}
+      <p class="xs muted note">{r.note}</p>
+    {/if}
 
     <div class="end">
       <button type="button" class="btn lg" onclick={looksRight}>Looks right</button>

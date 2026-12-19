@@ -3,6 +3,7 @@
 import { openDB, type DB } from './db';
 import { createClock, isHlc, type Clock } from './hlc';
 import { randomId } from './ids';
+import { isPaySchedule } from './dates';
 import type { Entity, ID, Op, Plan, Settings, State } from './types';
 
 export const ENTITIES: readonly Entity[] = ['accounts', 'categories', 'txns', 'goals', 'rules', 'plan', 'settings'];
@@ -128,7 +129,13 @@ const FIELDS: Record<Entity, Record<string, Check>> = {
     archived: bool,
   },
   rules: { match: str, categoryId: str },
-  plan: { monthlyPay: num, payDays: (v) => Array.isArray(v) && v.every(dayOfMonth) },
+  plan: {
+    monthlyPay: num,
+    payDays: (v) => Array.isArray(v) && v.every(dayOfMonth),
+    // Whole schedule as one field, so a merge never mixes two schedules' parts.
+    schedule: isPaySchedule,
+    paycheck: (v) => num(v) && (v as number) >= 0,
+  },
   settings: {
     currency: str,
     locale: str,

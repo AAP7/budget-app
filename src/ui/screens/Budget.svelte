@@ -5,7 +5,7 @@
   import { money, dollars, date, width } from '../lib/fmt';
   import { monthSummary, allocations } from '../../core/money';
   import { latestPaycheck } from '../../core/receipt';
-  import { addMonths, monthEnd, monthOf, weekday, monthStart } from '../../core/dates';
+  import { addMonths, monthEnd, monthOf, weekday, monthStart, payScheduleOf } from '../../core/dates';
   import { formatDate } from '../../core/format';
 
   // 0 = this month; −1 = last month, … Past months are seen "as of" their last day.
@@ -94,7 +94,7 @@
   {/if}
 
   <section class="card pay">
-    <div class="pay-head"><span class="muted">Pay this month</span><b class="num">{dollars(p.monthlyPay)}</b></div>
+    <div class="pay-head"><span class="muted">{payScheduleOf(app.state.plan).kind === 'monthlyDays' ? 'Pay this month' : 'Pay per month, on average'}</span><b class="num">{dollars(p.monthlyPay)}</b></div>
     <div class="split" role="img" aria-label={splitLabel}>
       {#if p.bills > 0}<div style:flex={p.bills} class="s-bills"></div>{/if}
       {#if p.everyday > 0}<div style:flex={p.everyday} class="s-every"></div>{/if}

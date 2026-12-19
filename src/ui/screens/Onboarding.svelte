@@ -3,6 +3,9 @@
   import MoneyField from '../components/MoneyField.svelte';
   import Icon from '../components/Icon.svelte';
   import RecoveryKit from '../components/RecoveryKit.svelte';
+  import PayScheduleFields from '../components/PayScheduleFields.svelte';
+  import { formFromPlan, planPatchFromForm } from '../lib/payForm';
+  import { DEFAULT_PLAN } from '../../core/store';
   import { app } from '../session.svelte';
   import { go } from '../router.svelte';
   import { createVault, markRecoveryChecked, NEW_PIN_MIN, PIN_MAX } from '../lib/vault';
@@ -23,9 +26,8 @@
   let error = $state('');
 
   // ---- setup answers
-  let monthlyPay = $state(0);
-  let payPreset = $state<'15-31' | '1-15' | 'monthly' | 'custom'>('15-31');
-  let customDays = $state('15, 31');
+  // Starts as twice a month, 15th and last day.
+  let payForm = $state(formFromPlan({ ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] }, app.today));
   let bills = $state([
     { name: 'Rent', amount: 0, due: 1 },
     { name: 'Phone', amount: 0, due: 12 },
@@ -66,19 +68,11 @@
   const SETUP_STEPS: Step[] = ['pay', 'bills', 'everyday', 'goals', 'accounts'];
   const stepNo = $derived(SETUP_STEPS.indexOf(step) + 1);
 
-  function payDays(): number[] {
-    if (payPreset === '15-31') return [15, 31];
-    if (payPreset === '1-15') return [1, 15];
-    if (payPreset === 'monthly') return [parseInt(customDays, 10) || 31].map((d) => Math.min(31, Math.max(1, d)));
-    const ds = customDays.split(/[,\s]+/).map((d) => parseInt(d, 10)).filter((d) => d >= 1 && d <= 31);
-    return [...new Set(ds)].sort((a, b) => a - b);
-  }
-
   function next() {
     error = '';
     if (step === 'pay') {
-      if (monthlyPay <= 0) { error = 'Enter your take-home pay per month.'; return; }
-      if (!payDays().length) { error = 'Enter at least one pay day (1–31).'; return; }
+      const r = planPatchFromForm(payForm, app.today);
+      if ('error' in r) { error = r.error; return; }
     }
     const i = SETUP_STEPS.indexOf(step);
     step = i >= 0 && i < SETUP_STEPS.length - 1 ? SETUP_STEPS[i + 1] : 'pin';
@@ -122,7 +116,9 @@
     const s = app.store!;
     const today = app.today;
     await s.batch(async () => {
-      await s.setPlan({ monthlyPay, payDays: payDays() });
+      const pay = planPatchFromForm(payForm, today);
+      if ('error' in pay) throw new Error(pay.error);
+      await s.patch('plan', 'singleton', pay.patch);
       const cat = (name: string, group: CategoryGroup, monthlyBudget: number, dueDay?: number) =>
         s.put('categories', { id: randomId(), name, group, monthlyBudget, ...(dueDay ? { dueDay } : {}) });
       for (const b of bills) if (b.name.trim() && b.amount > 0) await cat(b.name.trim(), 'bills', b.amount, Math.min(31, Math.max(1, b.due || 1)));
@@ -223,22 +219,7 @@
   {:else if step === 'pay'}
     {@render header('Your pay', 'What lands in your account after tax. A rough number is fine; you can change it later.')}
     <section class="card stack">
-      <MoneyField bind:cents={monthlyPay} label="Take-home pay per month" />
-      <fieldset class="stack0">
-        <legend class="small muted">When does it arrive?</legend>
-        <div class="chips">
-          <button type="button" class="chip" aria-pressed={payPreset === '15-31'} onclick={() => (payPreset = '15-31')}>15th and last day</button>
-          <button type="button" class="chip" aria-pressed={payPreset === '1-15'} onclick={() => (payPreset = '1-15')}>1st and 15th</button>
-          <button type="button" class="chip" aria-pressed={payPreset === 'monthly'} onclick={() => { payPreset = 'monthly'; customDays = '31'; }}>Once a month</button>
-          <button type="button" class="chip" aria-pressed={payPreset === 'custom'} onclick={() => (payPreset = 'custom')}>Other days</button>
-        </div>
-      </fieldset>
-      {#if payPreset === 'monthly' || payPreset === 'custom'}
-        <label class="field">
-          <span>{payPreset === 'monthly' ? 'Day of the month (31 = last day)' : 'Days of the month, separated by commas'}</span>
-          <input class="input" inputmode="numeric" bind:value={customDays} />
-        </label>
-      {/if}
+      <PayScheduleFields bind:form={payForm} today={app.today} />
     </section>
     {@render footer()}
 

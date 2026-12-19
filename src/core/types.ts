@@ -92,11 +92,34 @@ export interface Rule {
   categoryId: ID;
 }
 
+/**
+ * How often pay arrives. Repeating schedules count from `anchor`, any real payday (past or
+ * future): paydays are anchor ± every multiple of the period.
+ */
+export type PaySchedule =
+  /** Every 7 days. */
+  | { kind: 'weekly'; anchor: ISODate }
+  /** Every 14 days. */
+  | { kind: 'biweekly'; anchor: ISODate }
+  /** Every `every` days, 2-60. */
+  | { kind: 'everyNDays'; every: number; anchor: ISODate }
+  /** Days of the month (1-31, 31 = last day; clamped to the month): monthly = 1 day, twice a month = 2. */
+  | { kind: 'monthlyDays'; days: number[] };
+
+export type PayScheduleKind = PaySchedule['kind'];
+
 export interface Plan {
-  /** Expected take-home pay per month. */
+  /** Expected take-home pay per month: the basis of the whole plan (for repeating schedules, paycheck × paychecks per month). */
   monthlyPay: Cents;
-  /** Days of the month pay arrives, e.g. [15, 31] (31 = last day of month). */
+  /**
+   * Days of the month pay arrives, e.g. [15, 31] (31 = last day of month). Used when `schedule`
+   * is absent (data from older versions). Kept in step with a monthlyDays schedule.
+   */
   payDays: number[];
+  /** When pay arrives. Absent = monthly days from `payDays`. See dates.ts `payScheduleOf`. */
+  schedule?: PaySchedule;
+  /** Take-home per paycheck as the person typed it (repeating schedules), so it can be shown again. */
+  paycheck?: Cents;
 }
 
 export interface Settings {
