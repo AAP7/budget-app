@@ -378,7 +378,7 @@
       <div class="opts">
         {#if L.categories.lines.length}
           <label class="check"><input type="checkbox" bind:checked={inc.categories} />
-            <span>{plural(L.categories.lines.length, 'category', 'categories')} with budgets{#if L.categories.kept}{' '}<span class="muted">({L.categories.kept} already here, kept)</span>{/if}</span>
+            <span>{plural(L.categories.lines.length, 'category', 'categories')}{#if L.categories.kept}{' '}<span class="muted">({L.categories.kept} already here, kept)</span>{/if}</span>
           </label>
           {#if L.categories.differ.length}
             <label class="check sub"><input type="checkbox" bind:checked={inc.budgets} disabled={!inc.categories} />
@@ -389,7 +389,7 @@
         {#if L.rules.create.length || L.rules.dropped.length}
           <div class="check">
             <input id="lg-rules" type="checkbox" bind:checked={inc.rules} />
-            <span><label for="lg-rules">{plural(L.rules.create.length, 'rule')}</label>{#if L.rules.dropped.length}{' '}<span class="muted">({L.rules.dropped.length} can't come across: <button type="button" class="inline-link" onclick={showWhy}>why</button>)</span>{/if}</span>
+            <span><label for="lg-rules">{plural(L.rules.create.length, 'rule')}</label>{#if L.rules.dropped.length}{' '}<span class="muted">({L.rules.dropped.length} stay in Ledger: <button type="button" class="inline-link" onclick={showWhy}>see which</button>)</span>{/if}</span>
           </div>
         {/if}
         {#if L.goals.create.length || L.goals.borrowed.length}
@@ -400,7 +400,7 @@
         {/if}
         {#if L.pay}
           <label class="check"><input type="checkbox" bind:checked={inc.pay} />
-            <span>Pay: {payLabel}{#if inc.pay && hasPay}<span class="xs muted block">Replaces the pay you set here.</span>{/if}</span>
+            <span>Pay: {payLabel}{#if L.pay.guessed}<span class="xs muted block">Worked out from your deposits.</span>{/if}{#if inc.pay && hasPay}<span class="xs muted block">Replaces the pay you set here.</span>{/if}</span>
           </label>
         {/if}
         {#if L.txns.count}
@@ -423,7 +423,6 @@
           {/if}
         {/if}
       </div>
-      <p class="xs muted">Card digits, file names and Ledger's account ids are never read.</p>
       <details class="stays" id="stays" bind:open={staysOpen}>
         <summary class="small">What stays behind</summary>
         <ul>
