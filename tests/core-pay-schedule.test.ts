@@ -332,8 +332,8 @@ describe('afford projection uses the real pay dates', () => {
 
 describe('pay form', () => {
   const T = '2026-12-19'; // a Saturday
-  it('old plans read as Twice a month / Monthly / Custom dates', () => {
-    expect(formFromPlan({ monthlyPay: 476000, payDays: [15, 31] }, T)).toMatchObject({ choice: 'twice', twice: [15, 31], paycheck: 238000 });
+  it('old plans read as Monthly / Custom dates', () => {
+    expect(formFromPlan({ monthlyPay: 476000, payDays: [15, 31] }, T)).toMatchObject({ choice: 'custom', customMode: 'dates', customDays: [15, 31], monthlyPay: 476000 });
     expect(formFromPlan({ monthlyPay: 300000, payDays: [31] }, T)).toMatchObject({ choice: 'monthly', monthlyDay: 31, paycheck: 300000 });
     expect(formFromPlan({ monthlyPay: 300000, payDays: [1, 10, 20] }, T)).toMatchObject({ choice: 'custom', customMode: 'dates', customDays: [1, 10, 20] });
   });
@@ -351,7 +351,7 @@ describe('pay form', () => {
   it('an untouched form saves the same monthly pay to the cent', () => {
     const f = formFromPlan({ monthlyPay: 476001, payDays: [15, 31] }, T);
     const r = planPatchFromForm(f, T);
-    expect(r).toEqual({ patch: { monthlyPay: 476001, schedule: days(15, 31), paycheck: 238001, payDays: [15, 31] }, monthlyPay: 476001 });
+    expect(r).toEqual({ patch: { monthlyPay: 476001, schedule: days(15, 31), paycheck: null, payDays: [15, 31] }, monthlyPay: 476001 });
   });
 
   it('weekly / every 2 weeks / custom turn a paycheck into monthly pay', () => {
@@ -375,11 +375,9 @@ describe('pay form', () => {
   });
 
   it('explains what is missing', () => {
-    const f = formFromPlan({ monthlyPay: 0, payDays: [15, 31] }, T);
+    const f = formFromPlan({ monthlyPay: 0, payDays: [31] }, T);
     expect(planPatchFromForm(f, T)).toEqual({ error: 'Enter how much each paycheck is.' });
     f.paycheck = 100000;
-    f.twice = [15, 15];
-    expect(planPatchFromForm(f, T)).toEqual({ error: 'Pick two different paydays.' });
     f.choice = 'weekly';
     f.nextPayday = '';
     expect(scheduleFromForm(f, T)).toEqual({ error: 'Pick the date of your next payday.' });

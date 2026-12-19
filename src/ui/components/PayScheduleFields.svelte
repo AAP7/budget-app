@@ -71,21 +71,6 @@
       <span>When is your next payday?</span>
       <input class="input" type="date" bind:value={form.nextPayday} min={addDays(today, -366)} max={addDays(today, 366)} />
     </label>
-  {:else if form.choice === 'twice'}
-    <div class="form-grid">
-      <label class="field">
-        <span>First payday</span>
-        <select class="input" bind:value={form.twice[0]}>
-          {#each DAYS as d}<option value={d}>{dayLabel(d)}</option>{/each}
-        </select>
-      </label>
-      <label class="field">
-        <span>Second payday</span>
-        <select class="input" bind:value={form.twice[1]}>
-          {#each DAYS as d}<option value={d}>{dayLabel(d)}</option>{/each}
-        </select>
-      </label>
-    </div>
   {:else if form.choice === 'monthly'}
     <label class="field">
       <span>Day of the month you're paid</span>

@@ -26,8 +26,8 @@
   let error = $state('');
 
   // ---- setup answers
-  // Starts as twice a month, 15th and last day.
-  let payForm = $state(formFromPlan({ ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] }, app.today));
+  // New budgets start on Bi-weekly, the most common pay schedule; the person confirms the date.
+  let payForm = $state({ ...formFromPlan({ ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] }, app.today), choice: 'biweekly' as const });
   let bills = $state([
     { name: 'Rent', amount: 0, due: 1 },
     { name: 'Phone', amount: 0, due: 12 },

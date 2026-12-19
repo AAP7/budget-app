@@ -4,13 +4,12 @@ import { addDays, diffDays, isISODate, nextPayDate, payScheduleOf, paychecksPerM
 import { monthlyFromPaycheck, usualPaycheck } from '../../core/money';
 import type { Cents, ISODate, PaySchedule, Plan } from '../../core/types';
 
-export type PayChoice = 'weekly' | 'biweekly' | 'twice' | 'monthly' | 'custom';
+export type PayChoice = 'weekly' | 'biweekly' | 'monthly' | 'custom';
 export type CustomMode = 'every' | 'dates';
 
 export const PAY_CHOICES: { id: PayChoice; label: string }[] = [
   { id: 'weekly', label: 'Weekly' },
-  { id: 'biweekly', label: 'Every 2 weeks' },
-  { id: 'twice', label: 'Twice a month' },
+  { id: 'biweekly', label: 'Bi-weekly' },
   { id: 'monthly', label: 'Monthly' },
   { id: 'custom', label: 'Custom' },
 ];
@@ -24,8 +23,6 @@ export interface PayForm {
   /** Weekly / every 2 weeks / every N days: a real payday, normally the next one. */
   nextPayday: ISODate;
   everyDays: number;
-  /** Twice a month: two days of the month. */
-  twice: [number, number];
   /** Monthly: one day of the month. */
   monthlyDay: number;
   /** Custom "on these dates". */
@@ -48,7 +45,7 @@ export function nextFriday(today: ISODate): ISODate {
 
 const uniqSorted = (xs: number[]) => [...new Set(xs)].sort((a, b) => a - b);
 
-/** Form answers for a plan. Plans without a schedule read their payDays as Monthly / Twice a month. */
+/** Form answers for a plan. Plans without a schedule read their payDays as Monthly, or Custom dates when there are several. */
 export function formFromPlan(plan: Plan, today: ISODate): PayForm {
   const sc = payScheduleOf(plan);
   const perMonth = paychecksPerMonth(sc);
@@ -57,11 +54,10 @@ export function formFromPlan(plan: Plan, today: ISODate): PayForm {
   const typed = Number.isFinite(plan.paycheck) && Math.round((plan.paycheck as number) * perMonth) === plan.monthlyPay ? (plan.paycheck as number) : null;
   const paycheck = typed ?? derived;
   const f: PayForm = {
-    choice: 'twice',
+    choice: 'monthly',
     customMode: 'every',
     nextPayday: nextFriday(today),
     everyDays: 10,
-    twice: [15, LAST_DAY],
     monthlyDay: LAST_DAY,
     customDays: [1, 15],
     paycheck,
@@ -73,10 +69,7 @@ export function formFromPlan(plan: Plan, today: ISODate): PayForm {
     if (days.length === 1) {
       f.choice = 'monthly';
       f.monthlyDay = days[0];
-    } else if (days.length === 2) {
-      f.choice = 'twice';
-      f.twice = [days[0], days[1]];
-    } else if (days.length > 2) {
+    } else if (days.length > 1) {
       f.choice = 'custom';
       f.customMode = 'dates';
       f.customDays = days;
@@ -107,11 +100,6 @@ export function scheduleFromForm(f: PayForm, today: ISODate): { schedule: PaySch
     case 'biweekly': {
       const e = anchorOk();
       return e ? { error: e } : { schedule: { kind: f.choice, anchor: f.nextPayday } };
-    }
-    case 'twice': {
-      const days = uniqSorted(f.twice.map(Number));
-      if (days.length !== 2 || !days.every((d) => Number.isInteger(d) && d >= 1 && d <= 31)) return { error: 'Pick two different paydays.' };
-      return { schedule: { kind: 'monthlyDays', days } };
     }
     case 'monthly': {
       const d = Number(f.monthlyDay);
