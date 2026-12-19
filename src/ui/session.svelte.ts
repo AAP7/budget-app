@@ -26,6 +26,15 @@ export function localToday(): ISODate {
   return iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
 }
 
+/** Ask the browser to keep this app's data even when the device runs low on space. Asked again on
+ *  each unlock until granted (setup asks once, but a browser may only grant it later). Best effort. */
+export async function keepDataOnDevice(): Promise<void> {
+  try {
+    const s = typeof navigator !== 'undefined' ? navigator.storage : undefined;
+    if (s?.persisted && !(await s.persisted())) await s.persist?.();
+  } catch { /* not supported: nothing to do */ }
+}
+
 class AppSession {
   phase = $state<Phase>('loading');
   state = $state.raw<State>(emptyState());
@@ -110,6 +119,7 @@ class AppSession {
     this.#unsub = store.subscribe((s) => (this.state = s));
     this.vault = (await loadVault()) ?? this.vault;
     this.today = localToday();
+    void keepDataOnDevice();
     await syncService.attach(store, key);
     await reminders.load(key);
   }

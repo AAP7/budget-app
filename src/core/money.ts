@@ -250,7 +250,8 @@ export interface MonthSummary {
   unreviewed: number;
 }
 
-interface MonthTotals {
+/** Money out per month, as monthSummary counts it. */
+export interface MonthTotals {
   everydaySpent: Cents;
   billsPaid: Cents;
   byCategory: Map<ID, Cents>; // money out (positive) per category id, uncategorised under UNCATEGORISED
@@ -258,7 +259,8 @@ interface MonthTotals {
   everydayByDate: Map<ISODate, Cents>;
 }
 
-function monthTotals(s: State, month: YearMonth): MonthTotals {
+/** Bills and everyday money out in `month` (refunds net out; income, savings and transfers never count). */
+export function monthTotals(s: State, month: YearMonth): MonthTotals {
   const r: MonthTotals = {
     everydaySpent: 0,
     billsPaid: 0,

@@ -17,6 +17,7 @@
   import Sync from './screens/Sync.svelte';
   import Settings from './screens/Settings.svelte';
   import Import from './screens/Import.svelte';
+  import Month from './screens/Month.svelte';
 
   onMount(() => {
     void app.init();
@@ -38,6 +39,7 @@
       {#if name === 'home' || name === 'lock' || name === 'onboarding'}<Home />
       {:else if name === 'review'}<Review />
       {:else if name === 'add'}<Add />
+      {:else if name === 'txn'}{#key router.current.param}<Add />{/key}
       {:else if name === 'afford'}<Afford />
       {:else if name === 'budget'}<Budget />
       {:else if name === 'receipt'}<Receipt />
@@ -45,6 +47,7 @@
       {:else if name === 'sync'}<Sync />
       {:else if name === 'settings'}<Settings />
       {:else if name === 'import'}<Import />
+      {:else if name === 'month'}<Month />
       {/if}
     </main>
     {#if TABBED.has(name) || name === 'lock' || name === 'onboarding'}

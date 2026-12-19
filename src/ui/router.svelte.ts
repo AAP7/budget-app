@@ -1,8 +1,8 @@
 // Tiny hash router. Routes: #/ #/review #/add #/afford #/budget #/receipt/:txnId #/savings
-// #/sync #/settings #/import #/onboarding #/lock
+// #/sync #/settings #/import #/onboarding #/lock #/month/:YYYY-MM #/txn/:txnId?back=/month (edit one)
 export type RouteName =
   | 'home' | 'review' | 'add' | 'afford' | 'budget' | 'receipt' | 'savings'
-  | 'sync' | 'settings' | 'import' | 'onboarding' | 'lock';
+  | 'sync' | 'settings' | 'import' | 'onboarding' | 'lock' | 'month' | 'txn';
 
 export interface Route {
   name: RouteName;
@@ -13,6 +13,7 @@ export interface Route {
 const NAMES: Record<string, RouteName> = {
   '': 'home', review: 'review', add: 'add', afford: 'afford', budget: 'budget', receipt: 'receipt',
   savings: 'savings', sync: 'sync', settings: 'settings', import: 'import', onboarding: 'onboarding', lock: 'lock',
+  month: 'month', txn: 'txn',
 };
 
 export function parseHash(hash: string): Route {
@@ -51,4 +52,9 @@ export function go(path: string, replace = false): void {
   const h = href(path);
   if (replace) location.replace(h);
   else location.hash = h.slice(1);
+}
+
+/** Where an edit screen returns to: a `back` query value, only if it is one of these screens. */
+export function backPath(raw: string | null | undefined, fallback = '/'): string {
+  return typeof raw === 'string' && /^\/(month(\/\d{4}-(0[1-9]|1[0-2]))?|budget|review)?$/.test(raw) ? raw : fallback;
 }

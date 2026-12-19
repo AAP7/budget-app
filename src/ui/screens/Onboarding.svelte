@@ -4,8 +4,9 @@
   import Icon from '../components/Icon.svelte';
   import RecoveryKit from '../components/RecoveryKit.svelte';
   import PayScheduleFields from '../components/PayScheduleFields.svelte';
-  import { formFromPlan, planPatchFromForm } from '../lib/payForm';
-  import { DEFAULT_PLAN } from '../../core/store';
+  import { formFromPlan, planPatchFromForm, type PayForm } from '../lib/payForm';
+  import { DEFAULT_PLAN, emptyState } from '../../core/store';
+  import { parseLedgerBackup, ledgerSetup, planLedgerImport, commitLedgerImport, type LedgerData } from '../../core/ledger';
   import { app } from '../session.svelte';
   import { go } from '../router.svelte';
   import { createVault, markRecoveryChecked, NEW_PIN_MIN, PIN_MAX } from '../lib/vault';
@@ -27,7 +28,7 @@
 
   // ---- setup answers
   // New budgets start on Bi-weekly, the most common pay schedule; the person confirms the date.
-  let payForm = $state({ ...formFromPlan({ ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] }, app.today), choice: 'biweekly' as const });
+  let payForm = $state<PayForm>({ ...formFromPlan({ ...DEFAULT_PLAN, payDays: [...DEFAULT_PLAN.payDays] }, app.today), choice: 'biweekly' });
   let bills = $state([
     { name: 'Rent', amount: 0, due: 1 },
     { name: 'Phone', amount: 0, due: 12 },
@@ -50,6 +51,56 @@
     { name: 'Savings', kind: 'savings', balance: 0, owed: false },
     { name: 'Credit card', kind: 'credit', balance: 0, owed: true },
   ]);
+
+  // ---- Used Ledger before: its backup file fills in the setup steps. Kept in memory only, until
+  // setup is saved; then the rest (rules, income and transfer categories, everyday categories
+  // with no budget or one-off, spread purchases, pay-backs) comes over too.
+  let ledger = $state.raw<LedgerData | null>(null);
+  let ledgerInput = $state<HTMLInputElement | null>(null);
+
+  async function pickLedger(e: Event) {
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = '';
+    error = '';
+    if (!f) return;
+    if (f.size > 20 * 1024 * 1024) { error = 'That file is too big for a Ledger backup.'; return; }
+    const r = parseLedgerBackup(await f.text());
+    if (!r.ok) { error = r.error; return; }
+    try {
+      const a = await ledgerSetup(emptyState(), r.data, app.today);
+      if (a.pay) payForm = formFromPlan({ ...a.pay }, app.today);
+      if (a.bills.length) bills = a.bills;
+      if (a.everyday.length) everyday = a.everyday;
+      if (a.goals.length) goals = a.goals;
+      if (a.accounts.length) accounts = a.accounts;
+      ledger = r.data;
+      start('setup');
+    } catch {
+      error = "Couldn't read that Ledger backup.";
+    }
+  }
+
+  /** After setup is saved: what the steps don't cover. Never stops setup if it fails. */
+  async function bringRestFromLedger() {
+    if (!ledger) return;
+    try {
+      const s = app.store!;
+      const plan = await planLedgerImport(s.state(), ledger, {
+        today: app.today,
+        categories: true,
+        onlyGroups: ['income', 'savings', 'transfer'],
+        unlistedEveryday: true,
+        rules: true,
+        goals: false,
+        paybacks: true,
+        transactions: false,
+        pay: false,
+      });
+      await commitLedgerImport(s, plan);
+    } catch { /* the steps are saved; rules can be added later */ }
+    ledger = null;
+  }
 
   // ---- join answers
   let owner = $state('');
@@ -147,7 +198,10 @@
       await app.openWith(key, vault.deviceId);
       try { await navigator.storage?.persist?.(); } catch { /* best effort */ }
       if (path === 'example') await loadExample(app.store!);
-      else if (path === 'setup') await writeSetup();
+      else if (path === 'setup') {
+        await writeSetup();
+        await bringRestFromLedger();
+      }
       else {
         await syncService.saveConfig({ owner: owner.trim(), repo: repo.trim(), token: token.trim(), deviceName: guessDeviceName() });
         await syncService.syncNow();
@@ -210,6 +264,9 @@
       <li><Icon name="tick" size={18} stroke="#1E7A4C" weight={2.4} />Works offline</li>
       <li><Icon name="tick" size={18} stroke="#1E7A4C" weight={2.4} />Optional sync through your own private GitHub repo, encrypted end to end</li>
     </ul>
+    <p class="small muted2 ledger">Used Ledger before? <button type="button" class="link-btn inline" onclick={() => ledgerInput?.click()}>Bring it over</button></p>
+    <input bind:this={ledgerInput} type="file" accept=".json,application/json" onchange={pickLedger} class="sr-only" tabindex="-1" aria-hidden="true" />
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <button type="button" class="btn blue lg full" onclick={() => start('setup')}>Set up my budget</button>
       <button type="button" class="btn lg full" onclick={() => start('example')}>Try it with example data</button>
@@ -218,6 +275,7 @@
 
   {:else if step === 'pay'}
     {@render header('Your pay', 'What lands in your account after tax. A rough number is fine; you can change it later.')}
+    {#if ledger}<p class="notice small">Filled in from your Ledger backup. Check each step. Your rules come over when you finish.</p>{/if}
     <section class="card stack">
       <PayScheduleFields bind:form={payForm} today={app.today} />
     </section>
@@ -363,6 +421,8 @@
   .big { font-size: 34px; line-height: 1.1; }
   .points { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
   .points li { display: flex; gap: 10px; align-items: flex-start; }
+  .ledger { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+  .link-btn.inline { min-height: 44px; padding: 0 2px; font-size: inherit; }
   .actions { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
   .stack { display: flex; flex-direction: column; gap: 12px; }
   .stack0 { display: flex; flex-direction: column; gap: 6px; border: 0; padding: 0; margin: 0; }

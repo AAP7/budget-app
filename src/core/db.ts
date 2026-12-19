@@ -61,9 +61,15 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
-function openRaw(name: string): Promise<IDBDatabase> {
+/**
+ * Open (or create) the database. Upgrades only ever ADD missing stores: never delete or clear one,
+ * so a new release can't lose data. If a newer release already upgraded this database and an older
+ * copy of the app is running (a rolled-back deploy, a stale offline copy), the database is opened
+ * at whatever version it has instead of failing, since the stores this version needs are all there.
+ */
+function openRaw(name: string, version: number | null): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const r = indexedDB.open(name, VERSION);
+    const r = version === null ? indexedDB.open(name) : indexedDB.open(name, version);
     r.onupgradeneeded = () => {
       const db = r.result;
       if (!db.objectStoreNames.contains(OPS)) db.createObjectStore(OPS, { autoIncrement: true });
@@ -72,11 +78,22 @@ function openRaw(name: string): Promise<IDBDatabase> {
     };
     r.onsuccess = () => {
       const db = r.result;
+      if (![OPS, KV, PLAIN].every((s) => db.objectStoreNames.contains(s))) {
+        db.close();
+        reject(new Error('This budget was saved by a different version of the app. Reload to update.'));
+        return;
+      }
       // Let another tab's upgrade or wipe go ahead instead of blocking it.
       db.onversionchange = () => db.close();
       resolve(db);
     };
-    r.onerror = () => reject(r.error);
+    r.onerror = () => {
+      if (version !== null && r.error?.name === 'VersionError') {
+        openRaw(name, null).then(resolve, reject);
+        return;
+      }
+      reject(r.error);
+    };
     r.onblocked = () => reject(new Error('The app is open in another tab. Close it and try again.'));
   });
 }
@@ -92,7 +109,7 @@ export function deleteDB(name: string): Promise<void> {
 }
 
 export async function openDB(name: string, key?: CryptoKey): Promise<DB> {
-  const idb = await openRaw(name);
+  const idb = await openRaw(name, VERSION);
 
   // All crypto happens outside IDB transactions (an await on WebCrypto would auto-commit them).
   const seal = (value: unknown, aad: string) => (key ? encryptJSON(key, value, aad) : Promise.resolve(value));

@@ -1,27 +1,36 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import { app } from '../session.svelte';
-  import { href } from '../router.svelte';
+  import { href, router } from '../router.svelte';
   import { money, dollars, date, width } from '../lib/fmt';
   import { monthSummary, allocations } from '../../core/money';
   import { latestPaycheck } from '../../core/receipt';
-  import { addMonths, monthEnd, monthOf, weekday, monthStart, payScheduleOf } from '../../core/dates';
+  import { addMonths, diffMonths, monthEnd, monthOf, weekday, monthStart, payScheduleOf } from '../../core/dates';
   import { formatDate } from '../../core/format';
+  import { earliestMonth, expectedMatchesPlan, monthOverview } from '../../core/overview';
 
   // 0 = this month; −1 = last month, … Past months are seen "as of" their last day.
-  let offset = $state(0);
+  // #/budget?m=YYYY-MM opens a past month (coming back from that month's overview).
+  const asked = router.current.query.get('m') ?? '';
+  const startMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(asked) && asked >= earliestMonth(app.state, app.today) ? asked : monthOf(app.today);
+  let offset = $state(Math.min(0, diffMonths(monthOf(app.today), startMonth)));
   const viewDate = $derived(offset === 0 ? app.today : monthEnd(addMonths(monthOf(app.today), offset)));
   const m = $derived(monthSummary(app.state, viewDate));
   const current = $derived(offset === 0);
   const paycheck = $derived(latestPaycheck(app.state));
 
   // Is there any data in the previous month? (limits the back button)
-  const earliest = $derived.by(() => {
-    let d = app.today;
-    for (const t of Object.values(app.state.txns)) if (t.date < d) d = t.date;
-    return monthOf(d);
-  });
+  const earliest = $derived(earliestMonth(app.state, app.today));
   const canGoBack = $derived(addMonths(monthOf(viewDate), -1) >= earliest);
+
+  // The month's money in, shown as the last row of the pay card and opening the month screen.
+  // "of $expected" only when it is about the pay shown above (not in a 3-paycheck month).
+  const ov = $derived(monthOverview(app.state, monthOf(viewDate), app.today));
+  const inAmount = $derived(
+    current && ov.outlook && ov.outlook.expected > ov.moneyIn && expectedMatchesPlan(ov.outlook, m.pay.monthlyPay)
+      ? `${dollars(ov.moneyIn)} of ${dollars(ov.outlook.expected)}`
+      : dollars(ov.moneyIn),
+  );
 
   const weekEndLabel = $derived(
     m.week.end === m.monthEnd && weekday(m.week.end) !== 0 ? date(m.week.end) : formatDate(m.week.end, 'weekday', app.state.settings.locale),
@@ -111,6 +120,10 @@
         <span><i class="s-free"></i>Not planned yet <b class="num">{dollars(p.notPlanned)}</b></span>
       {/if}
     </div>
+    <a href={href(current ? '/month' : `/month/${ov.month}`)} class="r link in-row">
+      <span class="label">{current ? 'In so far' : 'Came in'} <span class="nw">· {inAmount}</span></span>
+      <span class="see">See the month</span>
+    </a>
   </section>
 
   <section class="card every">
@@ -207,5 +220,7 @@
   .label { font-weight: 600; }
   .green { color: var(--green); }
   .okish { color: var(--green); }
-  .see { color: var(--blue); font-weight: 600; }
+  .see { color: var(--blue); font-weight: 600; white-space: nowrap; }
+  .nw { white-space: nowrap; }
+  .in-row { margin: 0 0 -10px; border-top: 1px solid var(--line2); border-bottom: 0; }
 </style>

@@ -5,19 +5,33 @@ const STORE = 'kv';
 
 let dbp: Promise<IDBDatabase> | null = null;
 
-function open(): Promise<IDBDatabase> {
-  if (dbp) return dbp;
-  dbp = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+const VERSION = 1;
+
+/** Upgrades only add what is missing (never delete or clear), and a database a newer release
+ *  already upgraded still opens in an older copy of the app (see core/db.ts). */
+function openAt(version: number | undefined): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = version === undefined ? indexedDB.open(DB_NAME) : indexedDB.open(DB_NAME, version);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
+    };
     req.onsuccess = () => {
       const db = req.result;
       // Another tab is wiping (or upgrading) the database: let go at once so the wipe is not blocked.
       db.onversionchange = () => { db.close(); dbp = null; };
       resolve(db);
     };
-    req.onerror = () => { dbp = null; reject(req.error); };
+    req.onerror = () => {
+      if (version !== undefined && req.error?.name === 'VersionError') openAt(undefined).then(resolve, reject);
+      else reject(req.error);
+    };
   });
+}
+
+function open(): Promise<IDBDatabase> {
+  if (dbp) return dbp;
+  dbp = openAt(VERSION);
+  dbp.catch(() => { dbp = null; });
   return dbp;
 }
 

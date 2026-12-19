@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseMoney, centsToInput } from '../src/ui/lib/money';
-import { parseHash } from '../src/ui/router.svelte';
+import { backPath, parseHash } from '../src/ui/router.svelte';
 
 describe('parseMoney', () => {
   it('reads what people type', () => {
@@ -30,5 +30,15 @@ describe('parseHash', () => {
     expect(a.name).toBe('afford');
     expect(a.query.get('amount')).toBe('26000');
     expect(parseHash('#/nope').name).toBe('home');
+    const t = parseHash(`#/txn/abc?back=${encodeURIComponent('/month/2026-11')}`);
+    expect([t.name, t.param, t.query.get('back')]).toEqual(['txn', 'abc', '/month/2026-11']);
+  });
+});
+
+describe('backPath', () => {
+  it('returns to known screens only', () => {
+    for (const ok of ['/', '/month', '/month/2026-11', '/budget', '/review']) expect(backPath(ok)).toBe(ok);
+    for (const bad of [null, undefined, '', 'month', '//evil.example', 'https://x.example', '/month/2026-13', '/settings?x=1', '/month/../lock', 'javascript:alert(1)'])
+      expect(backPath(bad, '/month')).toBe('/month');
   });
 });

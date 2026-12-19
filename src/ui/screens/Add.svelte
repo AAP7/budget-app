@@ -1,7 +1,8 @@
 <script lang="ts">
   import Keypad from '../components/Keypad.svelte';
+  import { isISODate } from '../../core/dates';
   import { app, store } from '../session.svelte';
-  import { router, go, href } from '../router.svelte';
+  import { router, go, href, backPath } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { money, dollars, date } from '../lib/fmt';
   import { guessCategory } from '../../core/rules';
@@ -9,52 +10,48 @@
   import { randomId } from '../../core/ids';
   import { guardTyped } from '../../core/privacy';
   import { loadPrivacyWords } from '../lib/privacyWords';
+  import { defaultSpendAccount, recentPayees as recentPayeesOf } from '../../core/quicklog';
+  import type { Txn } from '../../core/types';
 
   // Typed text is guarded too: no card/account/phone numbers, emails or the owner's words are saved.
   let ownerWords: string[] = [];
   loadPrivacyWords(store()).then((w) => (ownerWords = w)).catch(() => {});
 
   const q = router.current.query;
-  let cents = $state(Math.max(0, parseInt(q.get('amount') ?? '0', 10) || 0));
-  let kind = $state<'spent' | 'got'>('spent');
-  let payee = $state(q.get('payee') ?? '');
+  // #/txn/:id edits a saved txn with this same sheet (from the month screen); #/add makes a new one.
+  const editId = router.current.name === 'txn' ? router.current.param : null;
+  const orig: Txn | null = editId && app.state.txns[editId] && !app.state.txns[editId].deleted ? { ...app.state.txns[editId] } : null;
+  const editing = editId !== null;
+  const back = backPath(q.get('back'), editing ? '/month' : '/');
+
+  let cents = $state(orig ? Math.abs(orig.amount) : Math.max(0, parseInt(q.get('amount') ?? '0', 10) || 0));
+  let kind = $state<'spent' | 'got'>(orig && orig.amount > 0 ? 'got' : 'spent');
+  let payee = $state(orig?.payee ?? q.get('payee') ?? '');
   let typing = $state(false);
-  let categoryId = $state<string | null>(null);
-  let catTouched = $state(false);
+  let categoryId = $state<string | null>(orig ? (resolveCategory(app.state, orig.categoryId)?.id ?? null) : null);
+  // A saved txn keeps its category until the person picks another (or changes who it was).
+  let catTouched = $state(!!orig);
   let pickingCat = $state(false);
-  let txnDate = $state(app.today);
+  /** A split txn stays split until a category is picked, or the amount changes. */
+  let keepSplit = $state(!!orig?.splits?.length);
+  let txnDate = $state(orig?.date ?? app.today);
   let editingDate = $state(false);
-  let note = $state('');
+  let note = $state(orig?.note ?? '');
   let editingNote = $state(false);
   let busy = $state(false);
 
   const accounts = $derived(accountBalances(app.state).map((a) => a.account));
-  let accountId = $state('');
+  let accountId = $state(orig?.accountId ?? '');
   $effect(() => {
-    if (!accountId || !app.state.accounts[accountId]) {
-      // Default: the account used most recently for spending, else the first.
-      const recent = Object.values(app.state.txns).filter((t) => t.amount < 0).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
-      accountId = (recent && app.state.accounts[recent.accountId] ? recent.accountId : accounts[0]?.id) ?? '';
-    }
+    // Default: the account used most recently for spending, else the first.
+    // An edited transaction keeps its own account, even one that's gone.
+    if (editing && accountId === orig?.accountId) return;
+    if (!accountId || !app.state.accounts[accountId]) accountId = defaultSpendAccount(app.state) ?? '';
   });
   const acct = $derived(app.state.accounts[accountId]);
 
   // Recent payees, most recent first, for this direction of money.
-  const recentPayees = $derived.by(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    const list = Object.values(app.state.txns)
-      .filter((t) => (kind === 'spent' ? t.amount < 0 : t.amount > 0) && t.payee)
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    for (const t of list) {
-      const k = t.payee.trim().toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(t.payee.trim());
-      if (out.length >= 4) break;
-    }
-    return out;
-  });
+  const recentPayees = $derived(recentPayeesOf(app.state, kind));
 
   const guess = $derived(payee.trim() ? guessCategory(app.state, payee) : null);
   $effect(() => {
@@ -62,14 +59,18 @@
   });
   const cat = $derived(resolveCategory(app.state, categoryId));
   const catChoices = $derived(
-    activeCategories(app.state).filter((c) =>
-      kind === 'spent' ? c.group === 'everyday' || c.group === 'bills' || c.group === 'savings' : c.group === 'income' || c.group === 'transfer' || c.group === 'savings',
+    activeCategories(app.state).filter(
+      (c) =>
+        c.id === categoryId ||
+        (kind === 'spent'
+          ? c.group === 'everyday' || c.group === 'bills' || c.group === 'savings' || (editing && c.group === 'transfer')
+          : c.group === 'income' || c.group === 'transfer' || c.group === 'savings'),
     ),
   );
 
   const m = $derived(monthSummary(app.state, app.today));
   const afterText = $derived.by(() => {
-    if (!cents) return '';
+    if (!cents || editing) return '';
     if (kind === 'got') return `${money(cents)} in. It won't change safe to spend.`;
     if (cat && cat.group !== 'everyday') return cat.group === 'bills' ? `Counts toward Fixed bills, not safe to spend.` : '';
     const left = m.safeToSpend - cents;
@@ -84,7 +85,57 @@
     typing = false;
   }
 
+  async function saveEdit() {
+    if (!orig || !cents || !accountId) return;
+    busy = true;
+    try {
+      const amount = kind === 'spent' ? -cents : cents;
+      const split = keepSplit && amount === orig.amount;
+      const next: Record<string, unknown> = {
+        date: txnDate,
+        amount,
+        accountId,
+        // A split that no longer fits goes to its biggest part's category, unless one was picked.
+        categoryId: split || !keepSplit ? categoryId : biggestSplit(orig),
+        splits: split ? orig.splits : null,
+        payee: payee.trim() === orig.payee ? orig.payee : guardTyped(payee, ownerWords) || orig.payee,
+        note: note.trim() === (orig.note ?? '').trim() ? (orig.note ?? null) : guardTyped(note, ownerWords) || null,
+        reviewed: true,
+      };
+      const changed = Object.keys(next).filter((k) => JSON.stringify(next[k] ?? null) !== JSON.stringify((orig as unknown as Record<string, unknown>)[k] ?? null));
+      if (changed.length) {
+        const s = store();
+        const patch = Object.fromEntries(changed.map((k) => [k, next[k]]));
+        const before = Object.fromEntries(changed.map((k) => [k, (orig as unknown as Record<string, unknown>)[k] ?? null]));
+        await s.patch('txns', orig.id, patch);
+        toast.show('Saved.', { label: 'Undo', run: () => s.patch('txns', orig.id, before) });
+      }
+      go(back);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function biggestSplit(t: Txn): string | null {
+    const parts = [...(t.splits ?? [])].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    return resolveCategory(app.state, parts[0]?.categoryId)?.id ?? null;
+  }
+
+  async function remove() {
+    if (!orig) return;
+    busy = true;
+    try {
+      const s = store();
+      await s.remove('txns', orig.id);
+      toast.show(`Deleted ${orig.payee || 'it'}.`, { label: 'Undo', run: () => s.patch('txns', orig.id, { deleted: false }) });
+      go(back);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function save() {
+    if (editing) return saveEdit();
     if (!cents || !accountId) return;
     busy = true;
     try {
@@ -113,19 +164,21 @@
   const checkHref = $derived(href(`/afford?${new URLSearchParams({ amount: String(cents), ...(payee.trim() ? { what: payee.trim() } : {}) })}`));
   const amountText = $derived(money(cents, { cents: 'always' }));
   const dateLabel = $derived(txnDate === app.today ? 'Today' : date(txnDate, 'weekdayShort'));
+  const maxDate = orig && orig.date > app.today ? orig.date : app.today;
+  const splitCount = orig?.splits?.length ?? 0;
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') go('/'); }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') go(back); }} />
 
-<div class="backdrop">
-  <!-- The dimmed strip above the sheet closes it, like any phone sheet. -->
-  <a href={href('/')} class="scrim-close" aria-label="Close" tabindex="-1"></a>
-  <div class="sheet">
+<div class="sheet">
     <div class="top">
-      <a href={href('/')} class="cancel">Cancel</a>
-      <h1 class="title">New transaction</h1>
+      <a href={href(back)} class="cancel">Cancel</a>
+      <h1 class="title">{editing ? 'Edit transaction' : 'New transaction'}</h1>
       <span aria-hidden="true"></span>
     </div>
+    {#if editing && !orig}
+      <p class="small muted gone">This transaction isn't here any more. It may have been deleted.</p>
+    {:else}
     <div role="group" aria-label="Type" class="seg">
       <button type="button" aria-pressed={kind === 'spent'} onclick={() => { kind = 'spent'; catTouched = false; }}>Spent</button>
       <button type="button" aria-pressed={kind === 'got'} onclick={() => { kind = 'got'; catTouched = false; }}>Got money</button>
@@ -134,7 +187,9 @@
     <div class="amount display num" class:long={amountText.length > 10} class:longer={amountText.length > 12} aria-live="polite" aria-label="Amount {amountText}">{amountText}</div>
 
     <button type="button" class="catline" aria-expanded={pickingCat} onclick={() => (pickingCat = !pickingCat)}>
-      {#if cat}
+      {#if keepSplit}
+        Split across {splitCount} categories
+      {:else if cat}
         {cat.name}{#if !catTouched && guess?.categoryId} · <span class="muted">{guess.reason.replace(/^./, (c) => c.toLowerCase())}</span>{/if}
       {:else}
         <span class="pickone">Pick a category</span>
@@ -146,7 +201,7 @@
       <div class="chips center" role="group" aria-label="Category">
         {#each catChoices as c (c.id)}
           <button type="button" class="chip" aria-pressed={categoryId === c.id}
-            onclick={() => { categoryId = c.id; catTouched = true; pickingCat = false; }}>{c.name}</button>
+            onclick={() => { categoryId = c.id; catTouched = true; keepSplit = false; pickingCat = false; }}>{c.name}</button>
         {/each}
       </div>
     {:else if typing}
@@ -173,7 +228,7 @@
     <div class="meta">
       {#if editingDate}
         <label class="sr-only" for="d">Date</label>
-        <input id="d" type="date" class="input small-in" bind:value={txnDate} max={app.today} onchange={() => (editingDate = false)} onblur={() => (editingDate = false)} />
+        <input id="d" type="date" class="input small-in" bind:value={txnDate} max={maxDate} onchange={() => (editingDate = false)} onblur={() => (editingDate = false)} />
       {:else}
         <button type="button" onclick={() => (editingDate = true)} aria-label="Date: {dateLabel}. Change">{dateLabel}</button>
       {/if}
@@ -191,29 +246,29 @@
       {/if}
     </div>
 
-    <Keypad bind:cents />
+    <Keypad bind:cents replaceFirst={editing} />
 
     <div class="actions">
-      {#if kind === 'spent'}
+      {#if editing}
+        <button type="button" class="check danger" onclick={remove} disabled={busy} aria-label="Delete transaction">Delete</button>
+      {:else if kind === 'spent'}
         <a href={checkHref} class="check" aria-disabled={!cents} tabindex={cents ? undefined : -1}>Just check</a>
       {/if}
-      <button type="button" class="save" onclick={save} disabled={busy || !cents || !accountId}>
-        Add {amountText}
+      <button type="button" class="save" onclick={save} disabled={busy || !cents || !accountId || !isISODate(txnDate)}>
+        {editing ? 'Save' : `Add ${amountText}`}
       </button>
     </div>
     {#if !accounts.length}
       <p class="error small">Add an account in Settings first.</p>
     {/if}
     <div class="after num" aria-live="polite">{afterText}</div>
-  </div>
+    {/if}
 </div>
 
 <style>
-  .backdrop { background: var(--scrim); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
-  .scrim-close { display: block; flex: none; height: calc(64px + env(safe-area-inset-top)); }
   .sheet {
-    background: var(--bg); border-radius: 22px 22px 0 0; padding: 8px 16px calc(20px + env(safe-area-inset-bottom));
-    display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 64px - env(safe-area-inset-top));
+    background: var(--bg); padding: calc(8px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 12px; min-height: 100vh; min-height: 100dvh;
   }
   .top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 44px; }
   .title { margin: 0; font-size: 17px; font-weight: 600; text-align: center; }
@@ -242,6 +297,8 @@
     font-size: 15px; font-weight: 600;
   }
   .check[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
+  .check.danger { background: none; color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+  .gone { padding: 12px 0; }
   .save { flex: 1; height: 54px; border: 0; border-radius: 14px; background: var(--blue-bg); color: #fff; font-size: 17px; font-weight: 600; }
   .after { text-align: center; font-size: 13px; color: var(--muted2); min-height: 18px; }
 </style>
