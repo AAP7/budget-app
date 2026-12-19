@@ -19,7 +19,7 @@ describe('monthOverview: example world', () => {
     expect(o.current).toBe(true);
     expect(o.through).toBe(EXAMPLE_TODAY);
     expect(o.moneyIn).toBe($(2380));
-    expect(o.incomeBy).toEqual([{ categoryId: 'ex-pay', name: 'Paycheck', amount: $(2380) }]);
+    expect(o.incomeBy).toMatchObject([{ categoryId: 'ex-pay', name: 'Paycheck', amount: $(2380) }]);
     expect(o.spent).toBe($(2996));
     expect(o.saved).toBe($(400));
     expect(o.transfers).toBe($(540));
@@ -148,7 +148,7 @@ describe('monthOverview: rules', () => {
     );
     expect(o.spent).toBe(5000);
     expect(o.moneyIn).toBe(200000);
-    expect(rows(o, 'everyday')).toEqual([{ categoryId: 'food', name: 'Food', amount: 5000, budget: 50000, pct: 0.1, warn: false }]);
+    expect(rows(o, 'everyday')).toMatchObject([{ categoryId: 'food', name: 'Food', amount: 5000, budget: 50000, pct: 0.1, warn: false }]);
   });
 
   it('uncategorised money in counts on bank accounts only; uncategorised money out is everyday spending', () => {
@@ -162,8 +162,8 @@ describe('monthOverview: rules', () => {
       T,
     );
     expect(o.moneyIn).toBe(2500);
-    expect(o.incomeBy).toEqual([{ categoryId: UNCATEGORISED, name: 'Uncategorised', amount: 2500 }]);
-    expect(rows(o, 'everyday')).toEqual([{ categoryId: UNCATEGORISED, name: 'Uncategorised', amount: 1200, budget: 0, pct: 1, warn: true }]);
+    expect(o.incomeBy).toMatchObject([{ categoryId: UNCATEGORISED, name: 'Uncategorised', amount: 2500, txns: [{ id: 't0', amount: 2500 }] }]);
+    expect(rows(o, 'everyday')).toMatchObject([{ categoryId: UNCATEGORISED, name: 'Uncategorised', amount: 1200, budget: 0, pct: 1, warn: true, txns: [{ id: 't2', amount: -1200 }] }]);
   });
 
   it('ignores deleted txns; splits count per category; two income sources are listed', () => {
