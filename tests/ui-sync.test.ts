@@ -6,6 +6,8 @@ import { generateDataKey, newRecoveryCode } from '../src/core/crypto';
 import { FakeTransport } from '../src/core/sync/transport';
 import { SyncService, joinWithRepo, type SyncTransport } from '../src/ui/lib/sync.svelte';
 import { kvGet } from '../src/ui/lib/kv';
+import { createVault } from '../src/ui/lib/vault';
+import { SyncSetupError } from '../src/core/sync/engine';
 
 function fakeRepo() {
   const t = new FakeTransport() as FakeTransport & SyncTransport;
@@ -60,6 +62,36 @@ describe('SyncService', () => {
     expect(a.alarm).toMatch(/Nothing was merged/);
     expect(storeA.state().txns.t1?.note).toBe('from B');
 
+    a.detach();
+    b.detach();
+    storeA.close();
+    storeB.close();
+  });
+
+  it('tells a second device with its own budget that the repo holds another one, with either Recovery Kit', async () => {
+    const repo = fakeRepo();
+    const keyA = await generateDataKey();
+    const codeA = newRecoveryCode();
+    const storeA = await openStore({ dbName: 'ui-sync-own-a', deviceId: 'devA', key: keyA });
+    const a = new SyncService();
+    a.makeTransport = () => repo;
+    await a.attach(storeA, keyA);
+    await a.setup('me', 'budget-data', 'github_pat_SECRET_0123456789abcdefghij', codeA);
+
+    // The phone: its own budget, its own vault and Recovery Kit.
+    const { key: keyB, code: codeB } = await createVault('12345678');
+    const storeB = await openStore({ dbName: 'ui-sync-own-b', deviceId: 'devB', key: keyB });
+    const b = new SyncService();
+    b.makeTransport = () => repo;
+    await b.attach(storeB, keyB);
+    for (const code of [codeA, codeB]) {
+      const err = await b.setup('me', 'budget-data', 'github_pat_SECRET_0123456789abcdefghij', code).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(SyncSetupError);
+      expect((err as SyncSetupError).otherBudget).toBe(true);
+    }
+    expect(b.configured).toBe(false);
+    // A code that opens neither is still just a wrong code.
+    await expect(b.setup('me', 'budget-data', 'github_pat_SECRET_0123456789abcdefghij', newRecoveryCode())).rejects.not.toBeInstanceOf(SyncSetupError);
     a.detach();
     b.detach();
     storeA.close();

@@ -5,6 +5,7 @@
   import { app, store } from '../session.svelte';
   import { toast } from '../toast.svelte';
   import { syncService, plainError } from '../lib/sync.svelte';
+  import { SyncSetupError } from '../../core/sync/engine';
   import { downloadBackup, lastBackupAt } from '../lib/backup';
   import { markRecoveryChecked, setNewPin, unlockWithPin, MAX_PIN_TRIES, NEW_PIN_MIN, PIN_MAX } from '../lib/vault';
   import { APP_VERSION } from '../lib/version';
@@ -143,11 +144,22 @@
   let code = $state('');
   let busy = $state(false);
   let setupError = $state('');
+  let otherBudget = $state(false);
+  let replacing = $state(false);
+  async function useRepoBudget() {
+    busy = true;
+    const prefill = { owner: owner.trim(), repo: repo.trim(), token: token.trim() };
+    token = '';
+    code = '';
+    await app.replaceWithRepo(prefill);
+  }
   let showSetup = $state(false);
   async function setup(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
     setupError = '';
+    otherBudget = false;
+    replacing = false;
     try {
       await syncService.setup(owner, repo, token, code);
       token = '';
@@ -156,6 +168,7 @@
       toast.show('Sync is on.');
     } catch (err) {
       setupError = plainError(err);
+      otherBudget = err instanceof SyncSetupError && err.otherBudget;
     } finally {
       busy = false;
     }
@@ -254,7 +267,7 @@
           <p>On the other device:</p>
         {/if}
         <ol>
-          <li>Open this app's web address and choose <b>I already use it on another device</b>.</li>
+          <li>Open this app's web address and choose <b>I already use it on another device</b>. Already using the app there? Set up sync there with the same repo, then choose <b>Use the budget in</b> that repo.</li>
           <li>Enter the repo{syncService.repoLabel ? ` (${syncService.repoLabel})` : ''} and a sync key for it.</li>
           <li>Type your Recovery Kit code, then pick a PIN for that device.</li>
         </ol>
@@ -318,6 +331,19 @@
       </label>
       <p class="xs muted">The code locks the key file in the repo, so a new device can open your budget with it. Your PIN never leaves this device.</p>
       <p class="error" role="alert">{setupError}</p>
+      {#if otherBudget}
+        {#if !replacing}
+          <p class="small">Want this device to show that budget instead? <button type="button" class="link-btn" onclick={() => (replacing = true)}>Use the budget in {owner.trim()}/{repo.trim()}</button></p>
+        {:else}
+          <div class="replace stack">
+            <p class="small"><b>This replaces the budget on this device</b> with the one in {owner.trim()}/{repo.trim()}. Anything only on this device is lost. Next you'll type that budget's Recovery Kit code and pick a PIN.</p>
+            <div class="two">
+              <button type="button" class="btn" onclick={() => (replacing = false)}>Keep this one</button>
+              <button type="button" class="btn danger" disabled={busy} onclick={useRepoBudget}>Replace</button>
+            </div>
+          </div>
+        {/if}
+      {/if}
       <div class="two">
         <button type="button" class="btn" onclick={() => (showSetup = false)}>Cancel</button>
         <button type="submit" class="btn dark" disabled={busy || !owner || !repo || !token || code.length < 20}>{busy ? 'Checking…' : 'Turn on sync'}</button>

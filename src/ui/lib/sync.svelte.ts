@@ -1,7 +1,7 @@
 // Sync service: owns the GitHub settings (sealed with the data key) and the engine's
 // SyncLocalState (persisted in IndexedDB), runs sync rounds and exposes status to the UI.
 import type { Store } from '../../core/store';
-import { encryptJSON, decryptJSON, unwrapWithRecovery, type EncRecord } from '../../core/crypto';
+import { encryptJSON, decryptJSON, unwrapWithRecovery, WrongSecret, type EncRecord } from '../../core/crypto';
 import { GitHubTransport, GitHubError, type AccessCheck } from '../../core/sync/github';
 import { TransportConflict, type Transport } from '../../core/sync/transport';
 import { syncOnce, setupSync, joinSync, emptySyncState, SyncAlarm, SyncSetupError, type SyncLocalState } from '../../core/sync/engine';
@@ -300,9 +300,20 @@ export class SyncService {
     // belongs to this budget, so the repo is never locked with a code they don't have.
     const vault = await loadVault();
     let dek = this.#key;
-    if (vault) dek = await unwrapWithRecovery(vault.recovery, recoveryCode);
-    else if (!dek.extractable) throw new Error('Unlock first.');
     const transport = this.makeTransport({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
+    if (vault) {
+      try {
+        dek = await unwrapWithRecovery(vault.recovery, recoveryCode);
+      } catch (e) {
+        if (!(e instanceof WrongSecret) || e.reason === 'typo') throw e;
+        // Not this device's code. If it opens the budget already in the repo, this is a second
+        // device that has its own budget: say so, so it can switch to the repo's budget instead.
+        await checkSyncTarget(transport, owner.trim(), repo.trim(), token);
+        const opensRepo = await joinSync(transport, recoveryCode).then(() => true, () => false);
+        if (opensRepo) throw new SyncSetupError("That Recovery Kit is for the budget already in this repo, from another device. This device has its own budget.", true);
+        throw e;
+      }
+    } else if (!dek.extractable) throw new Error('Unlock first.');
     await checkSyncTarget(transport, owner.trim(), repo.trim(), token);
     await setupSync(transport, dek, recoveryCode);
     await this.saveConfig({ owner: owner.trim(), repo: repo.trim(), token: token.trim(), deviceName: this.deviceName || guessDeviceName() });

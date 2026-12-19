@@ -43,6 +43,8 @@ class AppSession {
   vault = $state.raw<VaultRecord | null>(null);
   /** Last route the person was on before locking, restored after unlock. */
   resumeHash = '';
+  /** Repo details carried from Sync to the join step after "use the budget in this repo". Memory only. */
+  joinPrefill: { owner: string; repo: string; token: string } | null = null;
 
   store: Store | null = null;
   key: CryptoKey | null = null;
@@ -181,6 +183,18 @@ class AppSession {
     this.resumeHash = '';
     this.phase = 'welcome';
     location.hash = '#/';
+  }
+
+  /** Replace this device's budget with the one another device syncs to a repo: wipe, then join. */
+  async replaceWithRepo(prefill: { owner: string; repo: string; token: string }) {
+    // Set first: the welcome screen reads it as soon as wipe() shows it.
+    this.joinPrefill = prefill;
+    try {
+      await this.wipe();
+    } catch (e) {
+      this.joinPrefill = null;
+      throw e;
+    }
   }
 }
 
