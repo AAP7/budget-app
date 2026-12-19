@@ -7,7 +7,7 @@
   import { latestPaycheck } from '../../core/receipt';
   import { addMonths, diffMonths, monthEnd, monthOf, weekday, monthStart, payScheduleOf } from '../../core/dates';
   import { formatDate } from '../../core/format';
-  import { earliestMonth, monthOverview } from '../../core/overview';
+  import { earliestMonth, expectedMatchesPlan, monthOverview } from '../../core/overview';
 
   // 0 = this month; −1 = last month, … Past months are seen "as of" their last day.
   // #/budget?m=YYYY-MM opens a past month (coming back from that month's overview).
@@ -20,17 +20,16 @@
   const paycheck = $derived(latestPaycheck(app.state));
 
   // Is there any data in the previous month? (limits the back button)
-  const earliest = $derived.by(() => {
-    let d = app.today;
-    for (const t of Object.values(app.state.txns)) if (t.date < d) d = t.date;
-    return monthOf(d);
-  });
+  const earliest = $derived(earliestMonth(app.state, app.today));
   const canGoBack = $derived(addMonths(monthOf(viewDate), -1) >= earliest);
 
   // The month's money in, shown as the last row of the pay card and opening the month screen.
+  // "of $expected" only when it is about the pay shown above (not in a 3-paycheck month).
   const ov = $derived(monthOverview(app.state, monthOf(viewDate), app.today));
   const inAmount = $derived(
-    current && ov.outlook && ov.outlook.expected > ov.moneyIn ? `${dollars(ov.moneyIn)} of ${dollars(ov.outlook.expected)}` : dollars(ov.moneyIn),
+    current && ov.outlook && ov.outlook.expected > ov.moneyIn && expectedMatchesPlan(ov.outlook, m.pay.monthlyPay)
+      ? `${dollars(ov.moneyIn)} of ${dollars(ov.outlook.expected)}`
+      : dollars(ov.moneyIn),
   );
 
   const weekEndLabel = $derived(
@@ -122,7 +121,7 @@
       {/if}
     </div>
     <a href={href(current ? '/month' : `/month/${ov.month}`)} class="r link in-row">
-      <span class="label">{current ? 'In so far' : 'Came in'} · <span class="nw">{inAmount}</span></span>
+      <span class="label">{current ? 'In so far' : 'Came in'} <span class="nw">· {inAmount}</span></span>
       <span class="see">See the month</span>
     </a>
   </section>
