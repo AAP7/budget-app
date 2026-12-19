@@ -1,8 +1,8 @@
 // Tiny hash router. Routes: #/ #/review #/add #/afford #/budget #/receipt/:txnId #/savings
-// #/sync #/settings #/import #/onboarding #/lock
+// #/sync #/settings #/import #/onboarding #/lock #/month?m=YYYY-MM
 export type RouteName =
   | 'home' | 'review' | 'add' | 'afford' | 'budget' | 'receipt' | 'savings'
-  | 'sync' | 'settings' | 'import' | 'onboarding' | 'lock';
+  | 'sync' | 'settings' | 'import' | 'onboarding' | 'lock' | 'month';
 
 export interface Route {
   name: RouteName;
@@ -12,7 +12,7 @@ export interface Route {
 
 const NAMES: Record<string, RouteName> = {
   '': 'home', review: 'review', add: 'add', afford: 'afford', budget: 'budget', receipt: 'receipt',
-  savings: 'savings', sync: 'sync', settings: 'settings', import: 'import', onboarding: 'onboarding', lock: 'lock',
+  savings: 'savings', sync: 'sync', settings: 'settings', import: 'import', onboarding: 'onboarding', lock: 'lock', month: 'month',
 };
 
 export function parseHash(hash: string): Route {

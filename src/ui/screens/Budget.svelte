@@ -1,15 +1,24 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import { app } from '../session.svelte';
-  import { href } from '../router.svelte';
+  import { href, router } from '../router.svelte';
   import { money, dollars, date, width } from '../lib/fmt';
   import { monthSummary, allocations } from '../../core/money';
   import { latestPaycheck } from '../../core/receipt';
   import { addMonths, monthEnd, monthOf, weekday, monthStart, payScheduleOf } from '../../core/dates';
   import { formatDate } from '../../core/format';
+  import { monthOverview } from '../../core/overview';
 
   // 0 = this month; −1 = last month, … Past months are seen "as of" their last day.
-  let offset = $state(0);
+  // #/budget?m=YYYY-MM opens a past month (used when coming back from This month).
+  const startOffset = (() => {
+    const q = router.current.query.get('m') ?? '';
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(q)) return 0;
+    const [y, mo] = q.split('-').map(Number);
+    const [ty, tm] = monthOf(app.today).split('-').map(Number);
+    return Math.min(0, (y - ty) * 12 + (mo - tm));
+  })();
+  let offset = $state(startOffset);
   const viewDate = $derived(offset === 0 ? app.today : monthEnd(addMonths(monthOf(app.today), offset)));
   const m = $derived(monthSummary(app.state, viewDate));
   const current = $derived(offset === 0);
@@ -60,6 +69,13 @@
       (p.overPlanned ? `over-planned by ${dollars(-p.notPlanned)}` : `not planned yet ${dollars(p.notPlanned)}`),
   );
   const dayPace = $derived(m.dayOfMonth / m.daysInMonth);
+
+  // "December so far": money in, spent, saved, left for the month on screen.
+  const ov = $derived(monthOverview(app.state, monthOf(viewDate), app.today));
+  const ovTitle = $derived(current ? `${date(viewDate, 'month')} so far` : `${date(viewDate, 'month')} in total`);
+  const ovLabel = $derived(
+    `${ovTitle}: money in ${dollars(ov.moneyIn)}, spent ${dollars(ov.spent)}, saved ${dollars(ov.saved)}, left ${dollars(ov.left)}. See the details`,
+  );
 </script>
 
 <div class="screen tabbed tight">
@@ -75,6 +91,19 @@
     </div>
     <a href={href('/settings?section=categories')} class="btn sm edit" aria-label="Edit categories and budgets">Edit</a>
   </div>
+
+  <a href={href(`/month?m=${ov.month}`)} class="card ov" aria-label={ovLabel}>
+    <div class="ov-head">
+      <span class="h2">{ovTitle}</span>
+      <span class="ov-see small">Details<Icon name="chevron" size={16} stroke="#59616A" /></span>
+    </div>
+    <div class="ov-grid" aria-hidden="true">
+      <div class="ov-cell"><span class="muted">Money in</span><b class="display num">{dollars(ov.moneyIn)}</b></div>
+      <div class="ov-cell"><span class="muted">Spent</span><b class="display num">{dollars(ov.spent)}</b></div>
+      <div class="ov-cell"><span class="muted">Saved</span><b class="display num">{dollars(ov.saved)}</b></div>
+      <div class="ov-cell"><span class="muted">Left</span><b class="display num" class:neg={ov.left < 0}>{dollars(ov.left)}</b></div>
+    </div>
+  </a>
 
   {#if current}
     <section aria-label="This week" class="card week">
@@ -175,6 +204,22 @@
   .week { padding: 14px 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .cell { display: flex; flex-direction: column; gap: 2px; }
   .n28 { font-size: 28px; }
+
+  .ov { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 12px; color: var(--ink); }
+  .ov:hover { color: var(--ink); background: var(--card-hover); }
+  .ov-head { display: flex; justify-content: space-between; align-items: center; min-height: 28px; gap: 8px; }
+  .ov-see { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); margin-right: -4px; }
+  .ov-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; }
+  .ov-cell { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; min-width: 0; min-height: 26px; }
+  .ov-cell span { font-size: 14px; }
+  .ov-cell b { font-size: 18px; white-space: nowrap; }
+  .ov-cell b.neg { color: var(--amber); }
+  @media (max-width: 379px) {
+    .ov-grid { row-gap: 8px; }
+    .ov-cell { flex-direction: column; align-items: flex-start; gap: 0; }
+    .ov-cell span { font-size: 12px; }
+    .ov-cell b { font-size: 20px; }
+  }
 
   .pay { display: flex; flex-direction: column; gap: 10px; }
   .pay-head { display: flex; justify-content: space-between; font-size: 14px; }

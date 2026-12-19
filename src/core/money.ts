@@ -250,7 +250,8 @@ export interface MonthSummary {
   unreviewed: number;
 }
 
-interface MonthTotals {
+/** Money out per month, as monthSummary counts it. */
+export interface MonthTotals {
   everydaySpent: Cents;
   billsPaid: Cents;
   byCategory: Map<ID, Cents>; // money out (positive) per category id, uncategorised under UNCATEGORISED
@@ -258,7 +259,11 @@ interface MonthTotals {
   everydayByDate: Map<ISODate, Cents>;
 }
 
-function monthTotals(s: State, month: YearMonth): MonthTotals {
+/**
+ * Bills and everyday money out in `month` (refunds net out; income, savings and transfers never
+ * count). `through`, when given, leaves out txns dated after it (e.g. future-dated ones).
+ */
+export function monthTotals(s: State, month: YearMonth, through?: ISODate): MonthTotals {
   const r: MonthTotals = {
     everydaySpent: 0,
     billsPaid: 0,
@@ -268,7 +273,7 @@ function monthTotals(s: State, month: YearMonth): MonthTotals {
   };
   const add = (m: Map<string, Cents>, k: string, v: Cents) => m.set(k, (m.get(k) ?? 0) + v);
   for (const t of Object.values(s.txns)) {
-    if (t.deleted || monthOf(t.date) !== month) continue;
+    if (t.deleted || monthOf(t.date) !== month || (through && t.date > through)) continue;
     for (const { category, amount } of allocations(s, t)) {
       if (!category) {
         // Unknown money in is not spending; unknown money out counts as everyday.
