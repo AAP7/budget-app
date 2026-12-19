@@ -7,11 +7,24 @@ import { allocations, monthSummary, monthTotals, resolveCategory, UNCATEGORISED,
 import { stateForMonth } from './spread';
 import type { Cents, ID, ISODate, State, YearMonth } from './types';
 
+/** One transaction's share of a row: the whole txn, or its split part for that category. */
+export interface MonthTxn {
+  id: ID;
+  date: ISODate;
+  payee: string;
+  /** Signed, as stored: negative = money out, positive = money in (refunds on a spending row). */
+  amount: Cents;
+  /** True when this is one part of a split txn. */
+  split: boolean;
+}
+
 export interface IncomeRow {
   /** Category id, or UNCATEGORISED for money in with no category yet. */
   categoryId: ID;
   name: string;
   amount: Cents;
+  /** The month's txns behind `amount`, newest first (they sum to `amount`). */
+  txns: MonthTxn[];
 }
 
 export interface SpendRow {
@@ -26,6 +39,8 @@ export interface SpendRow {
   pct: number;
   /** Everyday only, as Budget: over 85% of its budget, or spending with no budget. */
   warn: boolean;
+  /** The month's txns behind `amount`, newest first (their amounts sum to −`amount`). */
+  txns: MonthTxn[];
 }
 
 export interface SpendGroup {
@@ -83,37 +98,70 @@ const EARLY_DAYS = 3;
 const ok = (v: number) => (Number.isFinite(v) ? v : 0);
 const byAmount = <T extends { amount: Cents; name: string }>(a: T, b: T) => b.amount - a.amount || a.name.localeCompare(b.name);
 
-/** Money in, savings and transfers in a month. */
+/** Days apart that the two sides of one move to savings may be recorded on. */
+const PAIR_DAYS = 5;
+
+const byNewest = (a: MonthTxn, b: MonthTxn) => (a.date === b.date ? a.id.localeCompare(b.id) : a.date < b.date ? 1 : -1);
+
+/** Money in, savings and transfers in a month, plus the txns behind each income and spending row. */
 function flows(s: State, month: YearMonth) {
   const income = new Map<ID, Cents>();
+  const txnsBy = { income: new Map<ID, MonthTxn[]>(), spend: new Map<ID, MonthTxn[]>() };
+  const list = (m: Map<ID, MonthTxn[]>, k: ID, x: MonthTxn) => (m.get(k) ?? m.set(k, []).get(k)!).push(x);
   const payDeposits: { date: ISODate; amount: Cents }[] = [];
-  let saved = 0;
+  // A move to savings can be recorded on the savings account (+ in), on the account it came
+  // from (− out), or both. Count the savings-account side, and the other side only when it has
+  // no matching savings-account entry, so the total never depends on which side was imported.
+  const savingsSide: { date: ISODate; amount: Cents; used: boolean }[] = [];
+  const otherSide: { date: ISODate; amount: Cents }[] = [];
   let transfers = 0;
   for (const t of Object.values(s.txns)) {
     if (t.deleted || monthOf(t.date) !== month) continue;
-    const onCard = s.accounts[t.accountId]?.kind === 'credit';
-    for (const { category, amount: raw } of allocations(s, t)) {
+    const kind = s.accounts[t.accountId]?.kind;
+    const parts = allocations(s, t);
+    for (const { category, amount: raw } of parts) {
       const amount = ok(raw);
+      const row: MonthTxn = { id: t.id, date: t.date, payee: t.payee, amount, split: parts.length > 1 };
       if (!category) {
-        // Unknown money in on a bank account counts as money in. On a card it is most likely a
-        // payment or refund, which is not income. Unknown money out is spending (monthTotals).
-        if (amount > 0 && !onCard) income.set(UNCATEGORISED, (income.get(UNCATEGORISED) ?? 0) + amount);
+        // Unknown money in on a bank account counts as money in (and may be an early paycheck).
+        // On a card it is most likely a payment or refund, which is not income. Unknown money
+        // out is everyday spending (monthTotals).
+        if (amount > 0 && kind !== 'credit') {
+          income.set(UNCATEGORISED, (income.get(UNCATEGORISED) ?? 0) + amount);
+          list(txnsBy.income, UNCATEGORISED, row);
+          payDeposits.push({ date: t.date, amount });
+        } else if (amount < 0) {
+          list(txnsBy.spend, UNCATEGORISED, row);
+        }
       } else if (category.group === 'income') {
         income.set(category.id, (income.get(category.id) ?? 0) + amount);
+        list(txnsBy.income, category.id, row);
         if (amount > 0) payDeposits.push({ date: t.date, amount });
       } else if (category.group === 'savings') {
-        saved += amount;
+        if (kind === 'savings') savingsSide.push({ date: t.date, amount, used: false });
+        else otherSide.push({ date: t.date, amount });
       } else if (category.group === 'transfer') {
         if (amount < 0) transfers += -amount;
+      } else if (amount !== 0) {
+        // bills and everyday: totals come from monthTotals (refunds there reduce spending, never income)
+        list(txnsBy.spend, category.id, row);
       }
-      // bills and everyday: counted by monthTotals (refunds there reduce spending, never income)
     }
   }
-  return { income, payDeposits, saved, transfers };
+  let saved = savingsSide.reduce((n, x) => n + x.amount, 0);
+  for (const o of otherSide.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+    const twin = savingsSide.find(
+      (x) => !x.used && x.amount === -o.amount && x.date >= addDays(o.date, -PAIR_DAYS) && x.date <= addDays(o.date, PAIR_DAYS),
+    );
+    if (twin) twin.used = true;
+    else saved -= o.amount;
+  }
+  for (const m of [txnsBy.income, txnsBy.spend]) for (const xs of m.values()) xs.sort(byNewest);
+  return { income, txnsBy, payDeposits, saved, transfers };
 }
 
 /**
- * Paydays after `today` this month that have not arrived yet. A payday counts as arrived when a
+ * Paydays from `today` on this month that have not arrived yet. A payday counts as arrived when a
  * pay-sized deposit (at least half the usual paycheck) lands on it or up to EARLY_DAYS before.
  */
 function paydaysLeft(s: State, today: ISODate, paycheck: Cents, deposits: { date: ISODate; amount: Cents }[]): ISODate[] {
@@ -121,7 +169,8 @@ function paydaysLeft(s: State, today: ISODate, paycheck: Cents, deposits: { date
   const unused = deposits.filter((d) => d.amount * 2 >= paycheck).sort((a, b) => (a.date < b.date ? -1 : 1));
   const out: ISODate[] = [];
   for (const day of payDatesInMonth(monthOf(today), s.plan)) {
-    if (day <= today) continue;
+    // Today's payday still counts until its deposit shows up.
+    if (day < today) continue;
     // Two listed days that land on one date (30 and 31 in February) are two paychecks.
     for (let n = paychecksOn(day, s.plan) || 1; n > 0; n--) {
       const i = unused.findIndex((d) => d.date <= day && d.date >= addDays(day, -EARLY_DAYS));
@@ -148,7 +197,7 @@ export function monthOverview(state: State, month: YearMonth, today: ISODate): M
 
   const incomeBy: IncomeRow[] = [...f.income]
     .filter(([, amount]) => amount !== 0)
-    .map(([categoryId, amount]) => ({ categoryId, name: nameOf(categoryId), amount }))
+    .map(([categoryId, amount]) => ({ categoryId, name: nameOf(categoryId), amount, txns: f.txnsBy.income.get(categoryId) ?? [] }))
     .sort(byAmount);
   const moneyIn = incomeBy.reduce((n, r) => n + r.amount, 0);
   const spent = tot.billsPaid + tot.everydaySpent;
@@ -162,7 +211,7 @@ export function monthOverview(state: State, month: YearMonth, today: ISODate): M
     const budget = c && !c.archived ? ok(c.monthlyBudget) : 0;
     const pct = Math.max(0, budget > 0 ? amount / budget : amount > 0 ? 1 : 0);
     const warn = key === 'everyday' && (budget > 0 ? pct > 0.85 : amount > 0);
-    groups[key].push({ categoryId, name: nameOf(categoryId), amount, budget, pct, warn });
+    groups[key].push({ categoryId, name: nameOf(categoryId), amount, budget, pct, warn, txns: f.txnsBy.spend.get(categoryId) ?? [] });
   }
   const spending: SpendGroup[] = (
     [
@@ -201,4 +250,14 @@ export function earliestMonth(s: State, today: ISODate): YearMonth {
   let d = today;
   for (const t of Object.values(s.txns)) if (!t.deleted && typeof t.date === 'string' && t.date < d) d = t.date;
   return monthOf(d);
+}
+
+/**
+ * Whether "of $expected" belongs next to money in on Budget, under "Pay this month $monthlyPay":
+ * only when the month expects about the planned pay (within half a paycheck). A 3-paycheck month
+ * on a bi-weekly schedule, or a big extra deposit, would read as a contradiction there.
+ */
+export function expectedMatchesPlan(o: Outlook | null, monthlyPay: Cents): boolean {
+  if (!o || o.paycheck <= 0) return false;
+  return Math.abs(o.expected - monthlyPay) * 2 < o.paycheck;
 }

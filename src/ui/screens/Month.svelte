@@ -1,10 +1,16 @@
+<script lang="ts" module>
+  // Kept while the app is open, so coming back from editing a txn shows the same rows open.
+  const memory = { month: '', open: {} as Record<string, boolean>, y: 0 };
+</script>
+
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import TopBar from '../components/TopBar.svelte';
   import { app } from '../session.svelte';
-  import { router, go } from '../router.svelte';
-  import { dollars, date, width } from '../lib/fmt';
-  import { earliestMonth, monthOverview } from '../../core/overview';
+  import { router, go, href } from '../router.svelte';
+  import { money, dollars, date, width } from '../lib/fmt';
+  import { earliestMonth, monthOverview, type MonthTxn } from '../../core/overview';
   import { addMonths, monthOf } from '../../core/dates';
   import { UNCATEGORISED } from '../../core/money';
 
@@ -29,10 +35,33 @@
   const showExpected = $derived(!!out && out.expected > o.moneyIn);
   const inSub = $derived.by(() => {
     if (!out || out.paycheck <= 0) return '';
-    if (out.nextPayday) return `Next paycheck ${date(out.nextPayday)} · ${dollars(out.paycheck)}`;
+    if (out.nextPayday) {
+      const more = out.paychecksLeft > 1 ? `, then ${out.paychecksLeft - 1} more` : '';
+      const when = out.nextPayday === app.today ? 'Paycheck due today' : `Next paycheck ${date(out.nextPayday)}`;
+      return `${when} · ${dollars(out.paycheck)}${more}`;
+    }
     return 'No more paychecks this month';
   });
-  const showSources = $derived(o.incomeBy.length > 1 || o.incomeBy.some((r) => r.categoryId === UNCATEGORISED));
+
+  // Each money-in and spending row opens to list the month's txns; tapping one edits it.
+  let open = $state<Record<string, boolean>>({});
+  const keyOf = (kind: 'in' | 'out', id: string) => `${month}|${kind}|${id}`;
+  const toggle = (k: string) => (open = { ...open, [k]: !open[k] });
+  const backHere = $derived(current ? '/month' : `/month/${month}`);
+  const txnHref = (t: MonthTxn) => href(`/txn/${encodeURIComponent(t.id)}?back=${encodeURIComponent(backHere)}`);
+  function remember() {
+    memory.month = month;
+    memory.open = { ...open };
+    memory.y = window.scrollY;
+  }
+  onMount(() => {
+    if (memory.month !== month) return;
+    open = memory.open;
+    const y = memory.y;
+    memory.month = '';
+    // After the router's own scroll to the top on arrival.
+    setTimeout(() => window.scrollTo(0, y), 0);
+  });
 
   // The bottom line: what's left once this month's pay is in (current), or what was kept (past).
   const bottom = $derived.by(() => {
@@ -68,10 +97,17 @@
       <span class="xs muted">Money in</span>
       <span class="big"><b class="display num n28">{dollars(o.moneyIn)}</b>{#if showExpected}<span class="small muted"> of {dollars(out!.expected)} expected</span>{/if}</span>
       {#if inSub}<span class="xs muted">{inSub}</span>{/if}
-      {#if showSources}
+      {#if o.incomeBy.length}
         <ul class="sources" aria-label="Money in by source">
           {#each o.incomeBy as r (r.categoryId)}
-            <li><span>{r.name}{#if r.categoryId === UNCATEGORISED}<span class="muted"> · no category yet</span>{/if}</span><b class="num">{dollars(r.amount)}</b></li>
+            {@const k = keyOf('in', r.categoryId)}
+            <li>
+              <button type="button" class="src" aria-expanded={!!open[k]} onclick={() => toggle(k)}>
+                <span class="src-name">{r.name}{#if r.categoryId === UNCATEGORISED}<span class="muted"> · no category yet</span>{/if}<span class="chev" class:up={open[k]}><Icon name="chevron" size={14} stroke="#59616A" /></span></span>
+                <b class="num">{dollars(r.amount)}</b>
+              </button>
+              {#if open[k]}{@render txnList(r.txns, r.name)}{/if}
+            </li>
           {/each}
         </ul>
       {/if}
@@ -105,19 +141,21 @@
         <b class="num">{dollars(g.total)}</b>
       </h3>
       {#each g.rows as r (r.categoryId)}
-        <div class="cat" class:bill={g.key === 'bills'}>
-          <div class="cat-top">
-            <span class="cat-name">{r.name}</span>
+        {@const k = keyOf('out', r.categoryId)}
+        <button type="button" class="cat" class:bill={g.key === 'bills'} aria-expanded={!!open[k]} onclick={() => toggle(k)}>
+          <span class="cat-top">
+            <span class="cat-name">{r.name}<span class="chev" class:up={open[k]}><Icon name="chevron" size={14} stroke="#59616A" /></span></span>
             <span class="num muted amt">
               <b>{dollars(r.amount)}</b>{#if r.categoryId === UNCATEGORISED}{' · no category yet'}{:else if r.budget > 0 && r.amount !== r.budget}{` of ${dollars(r.budget)}`}{/if}
             </span>
-          </div>
+          </span>
           {#if g.key === 'everyday'}
-            <div class="track" role="img" aria-label="{r.name}: {r.budget > 0 ? `${Math.round(r.pct * 100)}% of budget` : 'no budget'}">
-              <div class="fill" class:amber={r.warn} style:width={width(r.pct)}></div>
-            </div>
+            <span class="track" role="img" aria-label="{r.name}: {r.budget > 0 ? `${Math.round(r.pct * 100)}% of budget` : 'no budget'}">
+              <span class="fill" class:amber={r.warn} style:width={width(r.pct)}></span>
+            </span>
           {/if}
-        </div>
+        </button>
+        {#if open[k]}{@render txnList(r.txns, r.name)}{/if}
       {/each}
     {:else}
       <p class="small muted empty">Nothing spent {current ? 'yet this month' : `in ${date(month, 'month')}`}.</p>
@@ -127,6 +165,22 @@
     {/if}
   </section>
 </div>
+
+{#snippet txnList(txns: MonthTxn[], name: string)}
+  <ul class="txns" aria-label="{name} transactions">
+    {#each txns as t (t.id)}
+      <li>
+        <a class="tx" href={txnHref(t)} onclick={remember} aria-label="{t.payee}, {date(t.date)}, {money(t.amount, { cents: 'always' })}{t.split ? ', part of a split' : ''}. Edit">
+          <span class="tx-date">{date(t.date)}</span>
+          <span class="tx-payee">{t.payee}{#if t.split}<span class="muted"> · split</span>{/if}</span>
+          <b class="num tx-amt">{money(t.amount, { cents: 'always' })}</b>
+        </a>
+      </li>
+    {:else}
+      <li class="xs muted tx-none">No transactions</li>
+    {/each}
+  </ul>
+{/snippet}
 
 <style>
   .switch { display: flex; align-items: center; justify-content: space-between; gap: 4px; background: var(--card); border-radius: 16px; padding: 2px 4px; }
@@ -142,8 +196,11 @@
   .big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
   .n28 { font-size: 28px; white-space: nowrap; }
   .n20 { font-size: 20px; white-space: nowrap; }
-  .sources { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-  .sources li { display: flex; justify-content: space-between; gap: 8px; }
+  .sources { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; font-size: 14px; }
+  .src { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0; border: 0; border-top: 1px solid var(--line2); background: none; color: var(--ink); font: inherit; text-align: left; }
+  .src-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .chev { display: inline-flex; vertical-align: -2px; margin-left: 4px; transition: transform 0.15s; }
+  .chev.up { transform: rotate(90deg); }
   .line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
   .label { font-size: 14px; font-weight: 600; }
   .neg { color: var(--amber); }
@@ -156,12 +213,21 @@
   .g-name i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
   .s-bills { background: var(--seg-bills); }
   .s-every { background: var(--seg-every); }
-  .cat { display: flex; flex-direction: column; gap: 6px; padding: 5px 0 7px; }
+  .cat { display: flex; flex-direction: column; gap: 6px; padding: 5px 0 7px; width: 100%; min-height: 44px; justify-content: center; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; }
   .cat-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; font-size: 14px; gap: 2px 8px; }
   .cat-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
   .amt { white-space: nowrap; margin-left: auto; }
   .amt b { color: var(--ink); font-weight: 600; }
-  .cat.bill { min-height: 34px; justify-content: center; padding: 4px 0; }
+  .cat.bill { padding: 4px 0; }
+  .track { display: block; }
+  .fill { display: block; }
+  .txns { list-style: none; margin: 0 0 6px; padding: 0; font-size: 13px; }
+  .tx { display: flex; align-items: center; gap: 10px; min-height: 44px; border-top: 1px solid var(--line2); color: var(--ink); }
+  .tx:hover { color: var(--ink); }
+  .tx-date { flex: none; width: 46px; color: var(--muted); white-space: nowrap; }
+  .tx-payee { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tx-amt { flex: none; white-space: nowrap; font-weight: 600; }
+  .tx-none { min-height: 36px; display: flex; align-items: center; border-top: 1px solid var(--line2); }
   .empty { padding: 8px 0; border-top: 1px solid var(--line2); }
   .foot { padding: 10px 0 2px; border-top: 1px solid var(--line2); line-height: 1.45; }
 </style>
