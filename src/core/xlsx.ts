@@ -37,6 +37,10 @@ export const LIMITS = {
   rows: 20000,
   cols: 64,
   sharedStrings: 200000,
+  /** Longest text kept from one cell or shared string; bank cells are short. */
+  cellChars: 1000,
+  /** All cell text kept from one sheet, in characters. */
+  keptChars: 20 * 1024 * 1024,
 } as const;
 
 export type FileKind = 'xlsx' | 'zip' | 'ole' | 'text';
@@ -405,7 +409,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<SheetResult> {
       close: (name) => {
         if (name === 'si' && cur) {
           if (shared.length >= LIMITS.sharedStrings) throw new SheetFileError(MSG.tooBig);
-          shared.push(cur.join(''));
+          shared.push(cur.join('').slice(0, LIMITS.cellChars));
           cur = null;
         } else if (name === 'rPh') skip = Math.max(0, skip - 1);
         else if (name === 't') inT = false;
@@ -441,6 +445,7 @@ export async function readXlsx(bytes: Uint8Array): Promise<SheetResult> {
 
   // The sheet itself.
   const rows: string[][] = [];
+  let kept = 0;
   let row: string[] | null = null;
   let col = 0;
   let cell: { col: number; t: string; s: number } | null = null;
@@ -494,7 +499,10 @@ export async function readXlsx(bytes: Uint8Array): Promise<SheetResult> {
         }
         if (cell.col < LIMITS.cols) {
           while (row.length < cell.col) row.push('');
-          row[cell.col] = v.replace(/\s+/g, ' ').trim();
+          const t = (v.length > LIMITS.cellChars ? v.slice(0, LIMITS.cellChars) : v).replace(/\s+/g, ' ').trim();
+          kept += t.length;
+          if (kept > LIMITS.keptChars) throw new SheetFileError(MSG.tooBig);
+          row[cell.col] = t;
         }
         col = cell.col + 1;
         cell = null;

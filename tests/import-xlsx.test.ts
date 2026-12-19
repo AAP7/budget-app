@@ -29,7 +29,7 @@ const base = (): State =>
 const CHEQUING: string[][] = [
   ['All transactions', '2026-12-15', 'Payroll Dep.', 'NORTHWIND TRADING', 'Credit', '2150.00', '3210.55'],
   ['', '2026-12-14', 'Crd. Card Bill Payment', 'Pc To 4537 1234 5678 9012', 'Debit', '-400.00', '1060.55'],
-  ['', '2026-12-12', 'Mb-Credit Card/Loc Pay.', '************7019', 'Debit', '-150.00', '1460.55'],
+  ['', '2026-12-12', 'Mb-Credit Card/Loc Pay.', '************4321', 'Debit', '-150.00', '1460.55'],
   ['', '2026-12-11', 'Mb-Transfer', 'From Savings 00123 4567890', 'Credit', '300.00', '1610.55'],
   ['', '2026-12-10', 'Mb-Cash Advance', '', 'Credit', '200.00', '1310.55'],
   ['', '2026-12-10', 'Mb-Cash Advance Correction', '', 'Debit', '-200.00', '1110.55'],
@@ -144,6 +144,21 @@ describe('hostile .xlsx files', () => {
     expect((err as Error).message).toBe(msg);
   };
 
+  it('keeps at most a short piece of each cell, so one huge shared string cannot fill memory', async () => {
+    // Varied letters, so the entry doesn't trip the compression-ratio guard first.
+    let seed = 7;
+    const big = Array.from({ length: 2 * 1024 * 1024 }, () => String.fromCharCode(97 + ((seed = (seed * 1103515245 + 12345) % 2147483648) % 26))).join('');
+    const r = await readXlsx(await xlsx(Array.from({ length: 40 }, () => Array.from({ length: 64 }, () => big))));
+    expect(r.rows.length).toBe(40);
+    expect(Math.max(...r.rows.flat().map((c) => c.length))).toBe(LIMITS.cellChars);
+  });
+
+  it('refuses a sheet whose kept text adds up past the limit', async () => {
+    const cell = 'y'.repeat(LIMITS.cellChars);
+    const rows = Array.from({ length: Math.ceil(LIMITS.keptChars / (64 * LIMITS.cellChars)) + 1 }, () => Array.from({ length: 64 }, () => cell));
+    await rejects(await xlsx(rows), MSG.tooBig);
+  });
+
   it('refuses a zip bomb by ratio, without inflating it', async () => {
     const big = new Uint8Array(8 * 1024 * 1024); // 8 MB of zeros squeezes to a few KB
     await rejects(await xlsx([['a']], { extra: [{ name: 'xl/worksheets/sheet1.xml', data: big }] }), MSG.tooBig);
@@ -237,7 +252,7 @@ describe('Scotiabank exports with no column matching', () => {
     expect(r.errors).toEqual([]);
     expect(r.removed.columns).toContain('balances');
     expect(r.rows.map((x) => x.amount)).toEqual([215000, -40000, -15000, 30000, 20000, -20000, -25000, -5000, -4567, 215000]);
-    expect(JSON.stringify(r.rows)).not.toMatch(/3210|1060|9012|7019/);
+    expect(JSON.stringify(r.rows)).not.toMatch(/3210|1060|9012|4321/);
   });
 
   it('finds every column of the card layout, drops card numbers and pending rows, and signs by Type', async () => {
@@ -316,7 +331,7 @@ describe('Scotiabank exports with no column matching', () => {
 
 describe('card and account numbers inside text', () => {
   it('are removed from descriptions', () => {
-    for (const raw of ['Pc To 4537 1234 5678 9012', '************7019', 'PAYMENT 4537-1234-5678-9012', 'FAKE DINER 4537123456789012', 'Ref ****9012 fake', 'MB-TRANSFER TO 00012 1234567']) {
+    for (const raw of ['Pc To 4537 1234 5678 9012', '************4321', 'PAYMENT 4537-1234-5678-9012', 'FAKE DINER 4537123456789012', 'Ref ****9012 fake', 'MB-TRANSFER TO 00012 1234567']) {
       const out = scrubDescription(raw);
       expect(looksIdentifying(out), `${raw} -> ${out}`).toBe(false);
       expect(out).not.toMatch(/\d{4}/);
