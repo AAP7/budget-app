@@ -107,15 +107,16 @@
 
   async function acceptAll() {
     const s = store();
-    const list = rest.filter((t) => t.categoryId);
+    // Rows imported before your rules existed get the rule's guess now, the same one shown in the list.
+    const list = rest.map((t) => ({ t, cat: guessFor(t) })).filter((x): x is { t: Txn; cat: string } => !!x.cat);
     await s.batch(async () => {
-      for (const t of list) await s.patch('txns', t.id, { reviewed: true });
+      for (const { t, cat } of list) await s.patch('txns', t.id, t.categoryId ? { reviewed: true } : { categoryId: cat, reviewed: true });
     });
     doneCount += list.length;
     toast.show(`Accepted ${list.length} ${list.length === 1 ? 'guess' : 'guesses'}.`, {
       label: 'Undo',
       run: async () => {
-        await s.batch(async () => { for (const t of list) await s.patch('txns', t.id, { reviewed: false }); });
+        await s.batch(async () => { for (const { t } of list) await s.patch('txns', t.id, t.categoryId ? { reviewed: false } : { categoryId: null, reviewed: false }); });
         doneCount = Math.max(0, doneCount - list.length);
       },
     });
@@ -129,8 +130,13 @@
     offer = null;
   }
 
-  const catName = (t: Txn) => resolveCategory(app.state, t.categoryId)?.name ?? null;
-  const guessedCount = $derived(rest.filter((t) => t.categoryId).length);
+  /** The stored category, else what your rules and history guess now. */
+  const guessFor = (t: Txn) => resolveCategory(app.state, t.categoryId)?.id ?? guessCategory(app.state, t.payee, t.accountId, t.amount).categoryId ?? null;
+  const catName = (t: Txn) => {
+    const id = guessFor(t);
+    return id ? (resolveCategory(app.state, id)?.name ?? null) : null;
+  };
+  const guessedCount = $derived(rest.filter((t) => guessFor(t)).length);
 </script>
 
 <div class="screen tabbed">
