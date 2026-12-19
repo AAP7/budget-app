@@ -57,14 +57,14 @@ const WORD_CHAR = /[\p{L}\p{N}]/u;
  * normalized words, so "Tim Hortons" catches "TIM HORTONS #1234". A short word (4 letters or
  * digits or fewer) only matches a whole word: "bus" catches "Metro Bus" but not "Business".
  */
-export function ruleTextMatches(match: string, payeeLower: string, norm: string): boolean {
+export function ruleTextMatches(match: string, payeeLower: string, norm: string, matchNorm?: string): boolean {
   if (!match) return false;
   if (SHORT_WORD.test(match)) {
     for (let i = payeeLower.indexOf(match); i >= 0; i = payeeLower.indexOf(match, i + 1)) {
       if (!WORD_CHAR.test(payeeLower[i - 1] ?? '') && !WORD_CHAR.test(payeeLower[i + match.length] ?? '')) return true;
     }
   } else if (payeeLower.includes(match)) return true;
-  const nm = normalizePayee(match);
+  const nm = matchNorm ?? normalizePayee(match);
   return !!nm && ` ${norm} `.includes(` ${nm} `);
 }
 

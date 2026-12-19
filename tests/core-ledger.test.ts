@@ -718,3 +718,19 @@ describe('review fixes', () => {
     expect(matchingRule(s, 'CITY BUS #12')!.id).toBe('r');
   });
 });
+
+describe('a crafted Ledger backup', () => {
+  it('plans quickly even with thousands of rule texts and payments', async () => {
+    const word = (i: number) => `shop${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + (Math.floor(i / 26) % 26))}x`;
+    const rules = Array.from({ length: 2000 }, (_, i) => ({
+      id: `r${i}`, text: Array.from({ length: 100 }, (_, j) => word(i * 100 + j)).join('|'), kind: 'spend', cat: 'Groceries',
+      acct: 'any', dir: 'any', min: null, max: null, dow: null, oneoff: null,
+    }));
+    const txns = Array.from({ length: 5000 }, (_, i) => ({ id: `x${i}`, a: 'bk-4821', d: '2026-12-01', desc: `FAKE STORE ${word(i)}`, sub: '', amt: -1, bal: null }));
+    const d = parse({ rules, txns });
+    const t0 = Date.now();
+    const p = await planLedgerImport(emptyState(), d, opts());
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(p.rules.dropped.some((x) => x.why === 'too many to check')).toBe(true);
+  }, 20000);
+});

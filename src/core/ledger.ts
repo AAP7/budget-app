@@ -360,7 +360,13 @@ function ledgerish(data: LedgerData): Ledgerish {
     for (let i = x.indexOf(s); i >= 0; i = x.indexOf(s, i + 1)) if (i === 0 || !/[a-z0-9]/.test(x[i - 1])) return true;
     return false;
   };
-  const alts = data.rules.map((r) => r.text.toLowerCase().split('|').map((s) => s.trim()).filter(Boolean));
+  // A real Ledger file has a few hundred rule texts at most; a cap keeps a crafted one from hanging the tab.
+  let altBudget = MAX_RULE_TEXTS;
+  const alts = data.rules.map((r) => {
+    const a = ruleAlts(r.text).slice(0, Math.max(0, altBudget));
+    altBudget -= a.length;
+    return a;
+  });
   const ruleHit = (i: number, t: LedgerTxn, x: string) => {
     const r = data.rules[i];
     if (r.acct !== 'any' && acctType(t.a) !== r.acct) return false;
@@ -452,7 +458,12 @@ function latestBalance(data: LedgerData, a: LedgerAccount): { cents: Cents; date
   let best: { v: number; date: ISODate } | null = a.balance ? { v: a.balance.v, date: a.balance.asOf } : null;
   if (a.type !== 'credit') {
     const byDay = new Map<ISODate, LedgerTxn[]>();
-    for (const t of data.txns) if (t.a === a.key && t.bal !== null) byDay.set(t.d, [...(byDay.get(t.d) ?? []), t]);
+    for (const t of data.txns) {
+      if (t.a !== a.key || t.bal === null) continue;
+      const day = byDay.get(t.d);
+      if (day) day.push(t);
+      else byDay.set(t.d, [t]);
+    }
     const last = [...byDay.keys()].sort().pop();
     if (last && (!best || last > best.date)) {
       const ts = byDay.get(last)!;
@@ -831,7 +842,12 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
   };
 }
 
-interface Candidate { match: string; cat: string; catId: ID; limited: boolean; order: number; kind: LedgerKind }
+interface Candidate { match: string; norm: string; cat: string; catId: ID; limited: boolean; order: number; kind: LedgerKind }
+
+/** Most "|" alternatives read from one Ledger rule, and from all rules together. */
+const MAX_ALTS_PER_RULE = 20;
+const MAX_RULE_TEXTS = 500;
+const ruleAlts = (text: string) => text.toLowerCase().split('|').map((x) => x.trim()).filter(Boolean).slice(0, MAX_ALTS_PER_RULE);
 
 /** Built-in rules already handle card payments, moves between accounts and payroll here. */
 const builtinCovers = (text: string) => BUILTIN_RULES.some((b) => b.test(text));
@@ -860,11 +876,15 @@ function planRules(
   // 1. Split on "|" and drop what can't work here.
   const raw: Candidate[] = [];
   let order = 0;
+  let tooMany = 0;
   for (const r of data.rules) {
     const cat = effective(r);
-    const alts = r.text.toLowerCase().split('|').map((x) => x.trim()).filter(Boolean);
+    const all = r.text.toLowerCase().split('|').map((x) => x.trim()).filter(Boolean);
+    const alts = ruleAlts(r.text);
+    tooMany += all.length - alts.length;
     const no = (alt: string, why: string) => drop(alt, why, r.kind);
     for (const alt of alts) {
+      if (order >= MAX_RULE_TEXTS) { tooMany++; continue; }
       order++;
       if (cat === UNCATEGORIZED) { no(alt, 'it leaves payments uncategorized'); continue; }
       if (r.limited) { no(alt, 'it only works for some amounts or days'); continue; }
@@ -874,9 +894,10 @@ function planRules(
       // Never store a name, e-transfer contact or code that a bank description would lose.
       if (Object.keys(scrubDetailed(alt, { ownerWords: own }).removed).length) { no(alt, 'it has a name or code in it'); continue; }
       if (match.length < 3) { no(alt, 'too short to be safe'); continue; }
-      raw.push({ match, cat, catId: '', limited: r.acct !== 'any' || r.dir !== 'any', order, kind: r.kind });
+      raw.push({ match, norm: normalizePayee(match), cat, catId: '', limited: r.acct !== 'any' || r.dir !== 'any', order, kind: r.kind });
     }
   }
+  if (tooMany) dropped.push({ what: `${tooMany} more rule ${tooMany === 1 ? 'text' : 'texts'}`, why: 'too many to check' });
   // 2. The same text twice: the first wins, as in Ledger. Later copies go quietly.
   const seen = new Set<string>();
   const live: Candidate[] = [];
@@ -902,7 +923,7 @@ function planRules(
   });
   const hits = [...groups.values()].map((g) => ({
     cat: g.cat,
-    cands: live.filter((c) => ruleTextMatches(c.match, g.lower, g.norm)).sort((a, b) => b.match.length - a.match.length || a.order - b.order),
+    cands: live.filter((c) => ruleTextMatches(c.match, g.lower, g.norm, c.norm)).sort((a, b) => b.match.length - a.match.length || a.order - b.order),
   })).filter((h) => h.cands.length);
   const out = new Set<Candidate>();
   const matched = new Set<Candidate>();
