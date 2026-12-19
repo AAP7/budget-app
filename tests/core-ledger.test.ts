@@ -13,6 +13,7 @@ import {
 } from '../src/core/ledger';
 import { csvToRows, guessMapping, orientCardRows, parseCSV, planImport, toTxns, commitImport } from '../src/core/import';
 import { looksIdentifying } from '../src/core/privacy';
+import { matchingRule, ruleTextMatches } from '../src/core/rules';
 import { emptyState, openStore } from '../src/core/store';
 import { world } from './core-helpers';
 import { ledgerBackup, ledgerText } from './ledger-fixture';
@@ -191,9 +192,25 @@ describe('mapping', () => {
     expect(p.staysBehind.map((x) => x.what).join(' | ')).toMatch(/future months \(1\)/);
   });
 
-  it('a bill with no budget uses the sum of its Ledger bills, due on the earliest', async () => {
+  it("each of Ledger's separate bills becomes its own bills category; Bills only keeps what's left", async () => {
     const p = await planLedgerImport(emptyState(), parse(), opts());
-    expect(byName(p.categories.create, 'Bills')).toMatchObject({ group: 'bills', monthlyBudget: 14500, dueDay: 12 });
+    expect(byName(p.categories.create, 'Phone')).toMatchObject({ group: 'bills', monthlyBudget: 5500, dueDay: 12 });
+    expect(byName(p.categories.create, 'Hydro')).toMatchObject({ group: 'bills', monthlyBudget: 9000, dueDay: 19 });
+    // No budget left over and no past payment in it: no empty "Bills" category.
+    expect(byName(p.categories.create, 'Bills')).toBeUndefined();
+    // A Ledger budget bigger than its bills leaves the rest in Bills.
+    const left = await planLedgerImport(emptyState(), parse({ budgets: { '2026-01': { Bills: 200 } } }), opts());
+    expect(byName(left.categories.create, 'Bills')).toMatchObject({ group: 'bills', monthlyBudget: 5500 });
+    expect(byName(left.categories.create, 'Bills')!.dueDay).toBeUndefined();
+    // A bill named like its category stays part of it (its amount when there's no budget, its due day).
+    const rent = await planLedgerImport(emptyState(), parse({ budgets: {}, cashflow: { bills: [{ name: 'rent', amount: 1200, day: 2, cat: 'Rent' }, { name: 'Phone', amount: 55, day: 12, cat: 'Bills' }, { name: 'phone', amount: 60, day: 14, cat: 'Bills' }] } }), opts());
+    expect(byName(rent.categories.create, 'Rent')).toMatchObject({ monthlyBudget: 120000, dueDay: 2 });
+    // Two bills with the same name make one category.
+    expect(rent.categories.create.filter((c) => c.name.toLowerCase() === 'phone')).toHaveLength(1);
+    // Bill names are cleaned like any name from the file.
+    const named = await planLedgerImport(emptyState(), parse({ cashflow: { bills: [{ name: 'Visa 4500123456787788', amount: 30, day: 3, cat: 'Bills' }, { name: 'Gym jo@example.com 5551234', amount: 20, day: 4, cat: 'Bills' }] } }), opts());
+    const billNames = named.categories.create.filter((c) => c.group === 'bills').map((c) => c.name);
+    expect(billNames).toEqual(['Rent', 'Visa', 'Gym']);
   });
 
   it('an active spread purchase becomes an everyday category for its months, less what was paid', async () => {
@@ -207,15 +224,18 @@ describe('mapping', () => {
   it('rules: split on |, history check, and every drop has a reason', async () => {
     const p = await planLedgerImport(emptyState(), parse(), opts());
     const kept = p.rules.create.map((r) => r.match);
-    expect(kept).toEqual(['freshco', 'corner grocer', 'ubereats', 'uber eats', 'uber', 'metrobus', 'payroll', 'maple property', 'card bill payment', 'payment from']);
+    expect(kept).toEqual(['freshco', 'uber eats', 'uber', 'payroll', 'maple property', 'card bill payment', 'payment from']);
     const why = Object.fromEntries(p.rules.dropped.map((d) => [d.what, d.why]));
-    expect(why['"e-transfer"']).toMatch(/amount or weekday/);
+    expect(why['"e-transfer"']).toMatch(/some amounts or days/);
     expect(why['"7-eleven"']).toMatch(/numbers/);
     expect(why['"qq"']).toMatch(/too short/);
-    expect(why['"pizza"']).toMatch(/two categories/);
-    expect(why['"shell"']).toMatch(/another category/); // Ledger moved a Shell payment to Groceries
-    expect(why['"mobile plan"']).toMatch(/one account or direction/); // limited, nothing to check against
-    expect(why['"mystery shop"']).toMatch(/Uncategorized/);
+    expect(why['"shell"']).toMatch(/somewhere else/); // Ledger moved a Shell payment to Groceries
+    expect(why['"mobile plan"']).toMatch(/isn't coming over/); // Bills is split into its separate bills
+    expect(why['"mystery shop"']).toMatch(/uncategorized/);
+    // Rules that never matched a past payment stay behind.
+    for (const t of ['corner grocer', 'ubereats', 'metrobus', 'pizza']) expect(why[`"${t}"`]).toMatch(/no past payment/);
+    // Each text is listed once.
+    expect(new Set(p.rules.dropped.map((d) => d.what)).size).toBe(p.rules.dropped.length);
     // Every rule points at a category the plan creates.
     const ids = new Set(p.categories.create.map((c) => c.id));
     expect(p.rules.create.every((r) => ids.has(r.categoryId))).toBe(true);
@@ -405,7 +425,7 @@ describe('conflicts and running twice', () => {
     const o = opts({ transactions: true, pay: true });
     const p = await planLedgerImport(store.state(), parse(), o);
     const first = await commitLedgerImport(store, p);
-    expect(first).toMatchObject({ categories: 9, rules: 10, goals: 1, accounts: 2, txns: 12, pay: true });
+    expect(first).toMatchObject({ categories: 10, rules: 7, goals: 1, accounts: 2, txns: 12, pay: true });
     const snap = JSON.stringify(store.state());
     const ops = store.opCount();
 
@@ -438,12 +458,11 @@ describe('onboarding pre-fill', () => {
   it('fills the pay, bills, everyday, goals and accounts steps', async () => {
     const a = await ledgerSetup(emptyState(), parse(), TODAY);
     expect(a.pay).toMatchObject({ monthlyPay: 357500, schedule: { kind: 'biweekly', anchor: '2026-12-26' }, paycheck: 165000 });
-    expect(a.bills).toEqual([{ name: 'Rent', amount: 150000, due: 1 }, { name: 'Bills', amount: 14500, due: 12 }]);
+    expect(a.bills).toEqual([{ name: 'Rent', amount: 150000, due: 1 }, { name: 'Phone', amount: 5500, due: 12 }, { name: 'Hydro', amount: 9000, due: 19 }]);
+    // Only budgeted categories that aren't one-off: Transport has no budget, Driving is one-off.
     expect(a.everyday).toEqual([
       { name: 'Groceries', amount: 45000 },
       { name: 'Eating out & delivery', amount: 15000 },
-      { name: 'Transport', amount: 0 },
-      { name: 'Driving', amount: 0 },
     ]);
     expect(a.goals).toEqual([{ name: 'Emergency fund', target: 500000, saved: 120000, month: '2027-12', monthly: 29231 }]);
     expect(a.accounts).toEqual([
@@ -454,17 +473,19 @@ describe('onboarding pre-fill', () => {
 
   it('after setup, the rest comes over: income and transfer categories, spreads, rules and the pay-back', async () => {
     const store = await openStore({ dbName: dbName() });
-    // What setup writes from the pre-filled steps (the person removed "Driving").
+    // What setup writes from the pre-filled steps (the person removed "Eating out & delivery").
     await store.put('categories', { id: 'gro', name: 'Groceries', group: 'everyday', monthlyBudget: 45000 });
     await store.put('categories', { id: 'rent', name: 'Rent', group: 'bills', monthlyBudget: 150000, dueDay: 1 });
     await store.put('categories', { id: 'pay', name: 'Pay', group: 'income', monthlyBudget: 0 });
     await store.put('goals', { id: 'ef', name: 'Emergency fund', target: 500000, saved: 120000, targetMonth: '2027-12', monthly: 29231 });
-    const p = await planLedgerImport(store.state(), parse(), opts({ goals: false, paybacks: true, onlyGroups: ['income', 'savings', 'transfer'] }));
+    const p = await planLedgerImport(store.state(), parse(), opts({ goals: false, paybacks: true, onlyGroups: ['income', 'savings', 'transfer'], unlistedEveryday: true }));
     await commitLedgerImport(store, p);
     const names = Object.values(store.state().categories).map((c) => c.name).sort();
-    expect(names).toEqual(['Card payment', 'Driving lessons', 'Groceries', 'Pay', 'Rent']);
+    // The everyday categories the step didn't show (no budget, one-off) come at $0; the one removed doesn't.
+    expect(names).toEqual(['Card payment', 'Driving', 'Driving lessons', 'Groceries', 'Pay', 'Rent', 'Transport']);
+    expect(Object.values(store.state().categories).find((c) => c.name === 'Transport')!.monthlyBudget).toBe(0);
     expect(Object.values(store.state().rules).find((r) => r.match === 'freshco')!.categoryId).toBe('gro');
-    expect(Object.values(store.state().rules).some((r) => r.match === 'metrobus')).toBe(false); // Transport wasn't kept
+    expect(Object.values(store.state().rules).some((r) => r.match === 'uber eats')).toBe(false); // Eating out wasn't kept
     expect(store.state().goals.ef.borrowed).toMatchObject({ amount: 90000, reason: 'Car repair' });
     expect(Object.keys(store.state().goals)).toEqual(['ef']);
     store.close();
@@ -531,7 +552,8 @@ describe('your own setup is never overwritten', () => {
     const before = clone(store.state());
     // Pay stays off when you already set pay, as on the Import screen.
     const p = await planLedgerImport(store.state(), parse(), opts({ ...ALL, pay: false }));
-    expect(p.categories.differ.map((d) => d.id).sort()).toEqual(['bills', 'gro', 'rent']);
+    // Ledger's Bills is split into its separate bills, so it has no budget to compare with yours.
+    expect(p.categories.differ.map((d) => d.id).sort()).toEqual(['gro', 'rent']);
     const r = await commitLedgerImport(store, p);
     expect(r.categories + r.rules + r.txns).toBeGreaterThan(0); // it really brought things over
     const after = store.state();
@@ -615,5 +637,84 @@ describe('your own setup is never overwritten', () => {
     expect(again.state().categories.gro.monthlyBudget).toBe(30000);
     expect(again.state().goals.ef.saved).toBe(250000);
     again.close();
+  });
+});
+
+describe('review fixes', () => {
+  const T = (id: string, d: string, desc: string, amt: number, a = 'bk-4821') => ({ id, a, d, desc, sub: '', amt });
+
+  it('a rule with an e-transfer name, a code or a postal code is never stored or synced', async () => {
+    const rules = [
+      { text: 'e-transfer to robert brown|freshco', kind: 'spend', cat: 'Groceries' },
+      { text: 'interac e-transfer jane doe', kind: 'spend', cat: 'Eating out & delivery' },
+      { text: 'b3h zz9 market|b3h 4r2 market', kind: 'spend', cat: 'Groceries' },
+    ];
+    const txns = [
+      T('a', '2026-12-01', 'Interac e-Transfer to ROBERT BROWN', -30),
+      T('b', '2026-12-02', 'FRESHCO', -20),
+      T('c', '2026-12-03', 'Interac e-Transfer JANE DOE', -15),
+    ];
+    const store = await openStore({ dbName: dbName() });
+    const p = await planLedgerImport(store.state(), parse({ rules, txns, overrides: {} }), opts({ transactions: true }));
+    expect(p.rules.create.map((r) => r.match)).toEqual(['freshco']);
+    const why = Object.fromEntries(p.rules.dropped.map((d) => [d.what, d.why]));
+    expect(why['"e-transfer to robert brown"']).toMatch(/name or code/);
+    expect(why['"interac e-transfer jane doe"']).toMatch(/name or code/);
+    await commitLedgerImport(store, p);
+    const ops = JSON.stringify(await store.exportAll());
+    expect(ops).not.toMatch(/robert|brown|jane|doe|4r2/i);
+    store.close();
+  });
+
+  it('the same rule text in two categories: the first wins, later copies go quietly', async () => {
+    const d = parse({
+      rules: [{ text: 'pizza', kind: 'spend', cat: 'Eating out & delivery' }, { text: 'Pizza', kind: 'spend', cat: 'Groceries' }],
+      txns: [T('a', '2026-12-01', 'PIZZA PLACE', -18)],
+      overrides: {},
+    });
+    const p = await planLedgerImport(emptyState(), d, opts());
+    expect(p.rules.create).toHaveLength(1);
+    expect(p.rules.create[0].categoryId).toBe(byName(p.categories.create, 'Eating out & delivery')!.id);
+    expect(p.rules.dropped).toEqual([]);
+  });
+
+  it("transfer and pay rules the built-in rules already cover aren't listed as staying behind", async () => {
+    const d = parse({
+      rules: [
+        { text: 'mb-transfer|credit card payment', kind: 'transfer', cat: 'Savings transfer', acct: 'bank' },
+        { text: 'gym club', kind: 'spend', cat: 'Transport' },
+      ],
+      txns: [T('a', '2026-12-01', 'GROCER', -5)],
+      overrides: {},
+    });
+    const p = await planLedgerImport(emptyState(), d, opts());
+    expect(p.rules.dropped.map((x) => x.what)).toEqual(['"gym club"']);
+    const behind = p.staysBehind.map((x) => x.what).join(' | ');
+    expect(behind).not.toMatch(/mb-transfer|credit card payment|colours|layout|Net worth/i);
+  });
+
+  it('with no pay set in Ledger, pay is worked out from its Pay deposits, as Ledger did', () => {
+    const pays = ['2026-10-02', '2026-10-16', '2026-10-30', '2026-11-13', '2026-11-27', '2026-12-11'].map((d, i) => T(`p${i}`, d, 'PAYROLL DEPOSIT', i === 5 ? 1700 : 1600));
+    const d = parse({ cashflow: { payAmount: 0, nextPayday: '', bills: [] }, txns: [...pays, T('x', '2026-12-15', 'FRESHCO', -10)], overrides: {} });
+    const p = ledgerPay(d)!;
+    expect(p.guessed).toBe(true);
+    expect(p.schedule).toEqual({ kind: 'biweekly', anchor: '2026-12-11' });
+    expect(p.paycheck).toBe(160000); // Ledger's median of the last 4 (upper middle)
+    // Settings in Ledger win over a guess.
+    expect(ledgerPay(parse())!.guessed).toBe(false);
+    // Too few, or stopped long ago: no guess.
+    expect(ledgerPay(parse({ cashflow: {}, txns: pays.slice(0, 2), overrides: {} }))).toBeNull();
+    expect(ledgerPay(parse({ cashflow: {}, txns: [...pays, T('y', '2027-03-01', 'FRESHCO', -10)], overrides: {} }))).toBeNull();
+  });
+
+  it('short rule words only match whole words here, not inside other words', async () => {
+    expect(ruleTextMatches('bus', 'metro bus pass', 'metro bus pass')).toBe(true);
+    expect(ruleTextMatches('bus', 'business lunch', 'business lunch')).toBe(false);
+    expect(ruleTextMatches('uber', 'ubereats', 'ubereats')).toBe(false);
+    expect(ruleTextMatches('grocer', 'corner grocery', 'corner grocery')).toBe(true);
+    const s = world({ categories: [{ id: 'tr', name: 'Transport', group: 'everyday' }] });
+    s.rules.r = { id: 'r', match: 'Bus', categoryId: 'tr' };
+    expect(matchingRule(s, 'BUSINESS DEPOT')).toBeNull();
+    expect(matchingRule(s, 'CITY BUS #12')!.id).toBe('r');
   });
 });

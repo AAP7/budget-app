@@ -7,12 +7,12 @@
 // The file is untrusted: it is size-checked, parsed with a reviver that drops prototype keys,
 // and every field is read through a type check. Unknown fields are never read. Ledger account
 // ids, card digits (`last4`) and file history (`files`) are never read or stored.
-import { addMonths, diffMonths, isISODate, monthOf, weekday } from './dates';
+import { addMonths, diffDays, diffMonths, isISODate, monthOf, weekday } from './dates';
 import { randomId } from './ids';
 import { planImport, toTxns, type ImportPlan, type ImportRow } from './import';
 import { monthlyFromPaycheck } from './money';
-import { foldWord, guardText, guardTyped, looksIdentifying, scrubDescription } from './privacy';
-import { normalizePayee } from './rules';
+import { foldWord, guardText, guardTyped, looksIdentifying, scrubDescription, scrubDetailed } from './privacy';
+import { BUILTIN_RULES, normalizePayee, ruleTextMatches } from './rules';
 import type { Account, AccountKind, Category, CategoryGroup, Cents, Goal, ID, ISODate, PaySchedule, Rule, State, Txn, YearMonth } from './types';
 import type { Store } from './store';
 
@@ -440,8 +440,8 @@ const DEFAULT_ACCOUNT_NAME: Record<LedgerAccountType, string> = { bank: 'Chequin
 /** Folded name for matching: case, accents and spacing ignored. */
 export const foldName = (s: string) => foldWord(s.normalize('NFKC')).replace(/\s+/g, ' ').trim();
 
-/** A name from the file, cleaned like typed text (emails, card and long numbers out), at most 60 characters. */
-const cleanName = (s: string, own?: readonly string[]) => guardTyped(s, own).slice(0, 60).trim();
+/** A name from the file, cleaned like typed text and then like bank text (emails, card numbers, any 4+ digit run out), at most 60 characters. */
+const cleanName = (s: string, own?: readonly string[]) => guardText(guardTyped(s, own)).slice(0, 60).trim();
 
 /** Account names: Ledger added "••1234" card digits; guardText takes those and any 4+ digit run out. */
 const cleanAccountName = (a: LedgerAccount, own?: readonly string[]) =>
@@ -468,9 +468,35 @@ function latestBalance(data: LedgerData, a: LedgerAccount): { cents: Cents; date
 
 // ------------------------------------------------------------------ pay
 
-/** This app's pay plan fields for Ledger's pay settings, or null when Ledger had none. */
-export function ledgerPay(data: LedgerData): { schedule: PaySchedule; paycheck: Cents; monthlyPay: Cents; patch: Record<string, unknown> } | null {
-  const p = data.pay;
+/** Ledger's median (the upper middle for an even count). */
+const medianOf = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
+
+/**
+ * Ledger's payGuess, for when its pay settings were left empty: the last 9 days with a "Pay"
+ * deposit, the median gap between them and the median of the last 4. Null unless there are at
+ * least 3 and the last is within 45 days of the newest transaction.
+ */
+export function ledgerPayGuess(data: LedgerData): LedgerData['pay'] {
+  const L = ledgerish(data);
+  const by = new Map<ISODate, number>();
+  let newest = '';
+  data.txns.forEach((t) => {
+    if (t.d > newest) newest = t.d;
+    const c = L.classify(t);
+    if (c.kind === 'income' && c.cat === 'Pay') by.set(t.d, (by.get(t.d) ?? 0) + c.flow);
+  });
+  const ds = [...by.keys()].sort().slice(-9);
+  if (ds.length < 3 || diffDays(ds[ds.length - 1], newest) > 45) return null;
+  const gap = medianOf(ds.slice(1).map((d, i) => diffDays(ds[i], d)));
+  const amount = Math.round(medianOf(ds.slice(-4).map((d) => by.get(d)!)) * 100) / 100;
+  if (!(amount > 0)) return null;
+  const freq: LedgerFrequency = gap <= 9 ? 'weekly' : gap <= 15 ? 'biweekly' : gap <= 20 ? 'semimonthly' : 'monthly';
+  return { amount, next: ds[ds.length - 1], freq };
+}
+
+/** This app's pay plan fields for Ledger's pay settings (or, with none, what its deposits show), or null. */
+export function ledgerPay(data: LedgerData): { schedule: PaySchedule; paycheck: Cents; monthlyPay: Cents; patch: Record<string, unknown>; guessed: boolean } | null {
+  const p = data.pay ?? ledgerPayGuess(data);
   if (!p) return null;
   const paycheck = toCents(p.amount);
   const day = +p.next.slice(8, 10);
@@ -483,7 +509,7 @@ export function ledgerPay(data: LedgerData): { schedule: PaySchedule; paycheck: 
   const twice = schedule.kind === 'monthlyDays' && schedule.days.length > 1;
   const patch: Record<string, unknown> = { monthlyPay, schedule, paycheck: twice ? null : paycheck };
   if (schedule.kind === 'monthlyDays') patch.payDays = schedule.days;
-  return { schedule, paycheck, monthlyPay, patch };
+  return { schedule, paycheck, monthlyPay, patch, guessed: !data.pay };
 }
 
 // ------------------------------------------------------------------ plan
@@ -505,6 +531,8 @@ export interface LedgerOptions {
   accountMap?: Record<string, ID | 'new'>;
   /** Only create new categories in these groups (spread purchases always come). Used after setup. */
   onlyGroups?: CategoryGroup[];
+  /** With `onlyGroups`: also the everyday categories the setup step leaves out (no budget, or one-off). */
+  unlistedEveryday?: boolean;
 }
 
 export interface LedgerCategoryLine {
@@ -561,12 +589,6 @@ function cached<T>(data: LedgerData, key: string, make: () => T): T {
 /** The description the CSV path builds for the same bank row, so both give the same import key. */
 const rowText = (t: LedgerTxn) => (t.sub && t.sub !== t.desc ? `${t.desc} ${t.sub}` : t.desc);
 
-/** Same check as rules.ts: substring of the payee, or whole normalized words. */
-function ruleWouldMatch(match: string, payeeLower: string, norm: string): boolean {
-  if (payeeLower.includes(match)) return true;
-  const nm = normalizePayee(match);
-  return !!nm && ` ${norm} `.includes(` ${nm} `);
-}
 
 function defaultAccountTargets(s: State, data: LedgerData, own?: readonly string[]): Map<string, ID | 'new'> {
   const live = Object.values(s.accounts).filter((a) => !a.archived).sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -617,23 +639,29 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
   /** Ledger category name → category id here (new or existing). */
   const catId = new Map<string, ID>();
   const planned = new Map<string, Category>();
-  for (const ledgerName of names) {
-    const group = ledgerGroup(ledgerName)!;
-    const name = cleanName(ledgerName, own);
+  // Ledger's separate bills (name, amount, due day) each become a bills category of their own.
+  // A bill named like its own category (a "Rent" bill in Rent) stays part of that category.
+  const billParent = (b: LedgerBill) => (b.cat && names.includes(b.cat) && ledgerGroup(b.cat) === 'bills' ? b.cat : 'Bills');
+  const ownBill = (b: LedgerBill) => {
+    const n = foldName(cleanName(b.name, own));
+    return !n || n === foldName(cleanName(billParent(b), own));
+  };
+  if (data.bills.some((b) => billParent(b) === 'Bills') && !names.includes('Bills')) names.unshift('Bills');
+  // Spending categories past payments are in: kept even when their bills all moved out. (A rule
+  // into one only comes over when past payments agree with it, so payments are enough.)
+  const usedSpend = new Set<string>(classified.filter((c) => c.kind === 'spend').map((c) => c.cat));
+
+  const plan = (ledgerName: string, name: string, group: CategoryGroup, budget: Cents, dueDay?: number, oneoff = false): Category | null => {
     const key = foldName(name);
-    if (!name || planned.has(key)) {
-      if (planned.has(key)) catId.set(ledgerName, planned.get(key)!.id);
-      continue;
-    }
-    let budget = 0;
-    let dueDay: number | undefined;
-    if (group === 'bills' || group === 'everyday') {
-      budget = toCents(ledgerBudgetOf(data, month, ledgerName));
-      if (group === 'bills') {
-        const bills = data.bills.filter((b) => b.cat === ledgerName);
-        if (!budget) budget = bills.reduce((t, b) => t + toCents(b.amount), 0);
-        if (bills.length) dueDay = Math.min(...bills.map((b) => b.day));
+    const had = planned.get(key);
+    if (had) {
+      catId.set(ledgerName, had.id);
+      // A second bill with the same name as a new one: its due day and amount fill gaps.
+      if (create.includes(had) && had.group === 'bills' && group === 'bills') {
+        if (!had.monthlyBudget) had.monthlyBudget = budget;
+        if (!had.dueDay && dueDay) had.dueDay = dueDay;
       }
+      return null;
     }
     const existing = byFold.get(key);
     lines.push({ ledgerName, name, group, budget, existing });
@@ -642,13 +670,41 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
       planned.set(key, existing);
       const budgeted = existing.group === 'bills' || existing.group === 'everyday';
       if (budgeted && budget > 0 && budget !== existing.monthlyBudget) differ.push({ id: existing.id, name: existing.name, yours: existing.monthlyBudget, ledger: budget });
-      continue;
+      return null;
     }
-    if (!o.categories || (o.onlyGroups && !o.onlyGroups.includes(group))) continue;
+    const allowed = !o.onlyGroups || o.onlyGroups.includes(group) || (group === 'everyday' && o.unlistedEveryday && !(budget > 0 && !oneoff));
+    if (!o.categories || !allowed) return null;
     const c: Category = { id: randomId(), name, group, monthlyBudget: budget, ...(dueDay ? { dueDay } : {}) };
     create.push(c);
     planned.set(key, c);
     catId.set(ledgerName, c.id);
+    return c;
+  };
+
+  for (const ledgerName of names) {
+    const group = ledgerGroup(ledgerName)!;
+    const name = cleanName(ledgerName, own);
+    if (!name) continue;
+    let budget = 0;
+    let dueDay: number | undefined;
+    let split: LedgerBill[] = [];
+    if (group === 'bills' || group === 'everyday') {
+      budget = toCents(ledgerBudgetOf(data, month, ledgerName));
+      if (group === 'bills') {
+        const mine = data.bills.filter((b) => billParent(b) === ledgerName);
+        split = mine.filter((b) => !ownBill(b));
+        const stay = mine.filter(ownBill);
+        const stayTotal = stay.reduce((t, b) => t + toCents(b.amount), 0);
+        // With separate bills, only what's left of Ledger's budget once they have their own.
+        if (!budget) budget = stayTotal;
+        else if (split.length) budget = Math.max(0, budget - split.reduce((t, b) => t + toCents(b.amount), 0));
+        if (stay.length) dueDay = Math.min(...stay.map((b) => b.day));
+      }
+    }
+    // A bills category emptied by its separate bills is left out unless something points at it.
+    const empty = split.length > 0 && !budget && !usedSpend.has(ledgerName);
+    if (!empty) plan(ledgerName, name, group, budget, dueDay, !!L.spendCat(ledgerName)?.oneoff);
+    for (const b of split) plan(b.name, cleanName(b.name, own), 'bills', toCents(b.amount), b.day);
   }
 
   // Spread purchases still running: an everyday category for the months that are left.
@@ -752,8 +808,6 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
   staysBehind.push(
     ...[...byWhy].map(([why, whats]) => ({ what: `${whats.length === 1 ? 'Rule' : 'Rules'} ${whats.join(', ')}`, why })),
     ...goals.dropped,
-    { what: "Category colours and Ledger's layout", why: 'this app has its own' },
-    ...(data.extras.netWorth ? [{ what: 'Net worth', why: 'not part of this app' }] : []),
     { what: 'Goal progress Ledger worked out from transfers', why: 'starting amounts come over; check them in Savings' },
   );
   if (o.transactions) {
@@ -777,7 +831,10 @@ export async function planLedgerImport(s: State, data: LedgerData, opts: LedgerO
   };
 }
 
-interface Candidate { match: string; cat: string; catId: ID; limited: boolean; order: number }
+interface Candidate { match: string; cat: string; catId: ID; limited: boolean; order: number; kind: LedgerKind }
+
+/** Built-in rules already handle card payments, moves between accounts and payroll here. */
+const builtinCovers = (text: string) => BUILTIN_RULES.some((b) => b.test(text));
 
 function planRules(
   s: State,
@@ -788,7 +845,13 @@ function planRules(
   on: boolean,
 ): { create: Rule[]; dropped: LedgerDrop[]; already: number } {
   const dropped: LedgerDrop[] = [];
-  const drop = (what: string, why: string) => dropped.push({ what: `"${what}"`, why });
+  const listed = new Set<string>();
+  // Each rule text is listed once; transfer and pay rules the built-in rules cover aren't listed.
+  const drop = (what: string, why: string, kind: LedgerKind = 'spend') => {
+    if (listed.has(what) || (kind !== 'spend' && builtinCovers(what))) return;
+    listed.add(what);
+    dropped.push({ what: `"${what}"`, why });
+  };
   const effective = (r: LedgerRule) =>
     r.kind === 'spend' ? (data.cats.some((c) => c.name === r.cat) ? r.cat : UNCATEGORIZED)
     : r.kind === 'income' ? (INCOME_CATS.includes(r.cat) ? r.cat : 'Other money in')
@@ -800,39 +863,35 @@ function planRules(
   for (const r of data.rules) {
     const cat = effective(r);
     const alts = r.text.toLowerCase().split('|').map((x) => x.trim()).filter(Boolean);
+    const no = (alt: string, why: string) => drop(alt, why, r.kind);
     for (const alt of alts) {
       order++;
-      if (cat === UNCATEGORIZED) { drop(alt, 'it puts payments in Uncategorized'); continue; }
-      if (r.limited) { drop(alt, 'limited by amount or weekday'); continue; }
-      if (/[\p{Nd}@]/u.test(alt)) { drop(alt, 'has numbers or @ in it, which are taken out of descriptions here'); continue; }
+      if (cat === UNCATEGORIZED) { no(alt, 'it leaves payments uncategorized'); continue; }
+      if (r.limited) { no(alt, 'it only works for some amounts or days'); continue; }
+      if (/[\p{Nd}@]/u.test(alt)) { no(alt, 'numbers and @ are taken out of descriptions here'); continue; }
       const match = guardTyped(alt, own).slice(0, 60);
-      if (match !== alt) { drop(alt, 'has your words in it'); continue; }
-      if (match.length < 3) { drop(alt, 'too short to match safely'); continue; }
-      raw.push({ match, cat, catId: '', limited: r.acct !== 'any' || r.dir !== 'any', order });
+      if (match !== alt) { no(alt, 'it has your own words in it'); continue; }
+      // Never store a name, e-transfer contact or code that a bank description would lose.
+      if (Object.keys(scrubDetailed(alt, { ownerWords: own }).removed).length) { no(alt, 'it has a name or code in it'); continue; }
+      if (match.length < 3) { no(alt, 'too short to be safe'); continue; }
+      raw.push({ match, cat, catId: '', limited: r.acct !== 'any' || r.dir !== 'any', order, kind: r.kind });
     }
   }
-  // 2. The same text pointing to two categories: drop every copy. Same text, same category: keep the first.
-  const cats = new Map<string, Set<string>>();
-  for (const c of raw) cats.set(c.match, (cats.get(c.match) ?? new Set()).add(c.cat));
+  // 2. The same text twice: the first wins, as in Ledger. Later copies go quietly.
   const seen = new Set<string>();
   const live: Candidate[] = [];
   for (const c of raw) {
-    if (cats.get(c.match)!.size > 1) {
-      if (!seen.has(c.match)) drop(c.match, 'points to two categories in Ledger');
-      seen.add(c.match);
-      continue;
-    }
     if (seen.has(c.match)) continue;
     seen.add(c.match);
     const id = catId.get(c.cat);
-    if (!id) { drop(c.match, "its category isn't coming over"); continue; }
+    if (!id) { drop(c.match, "its category isn't coming over", c.kind); continue; }
     live.push({ ...c, catId: id });
   }
 
   // 3. History check against Ledger's own transactions, as this app would match them (cleaned
   // description, longest rule wins). A rule that would put any past payment somewhere Ledger
-  // didn't is dropped; one limited to an account or direction must also match something.
-  // Payments Ledger left in Uncategorized say nothing either way.
+  // didn't is dropped, and so is one that matches no past payment (one limited to an account or
+  // direction must win at least one). Payments Ledger left in Uncategorized say nothing either way.
   const groups = new Map<string, { lower: string; norm: string; cat: string }>();
   const payees = cached(data, 'payees:', () => data.txns.map((t, i) => scrubDescription(rowText(t), undefined, toCents(classified[i].flow))));
   data.txns.forEach((_, i) => {
@@ -843,10 +902,11 @@ function planRules(
   });
   const hits = [...groups.values()].map((g) => ({
     cat: g.cat,
-    cands: live.filter((c) => ruleWouldMatch(c.match, g.lower, g.norm)).sort((a, b) => b.match.length - a.match.length || a.order - b.order),
+    cands: live.filter((c) => ruleTextMatches(c.match, g.lower, g.norm)).sort((a, b) => b.match.length - a.match.length || a.order - b.order),
   })).filter((h) => h.cands.length);
   const out = new Set<Candidate>();
   const matched = new Set<Candidate>();
+  const anyHit = new Set<Candidate>(hits.flatMap((h) => h.cands));
   for (let pass = 0; pass < 50; pass++) {
     let changed = false;
     for (const h of hits) {
@@ -859,8 +919,8 @@ function planRules(
   }
   const kept: Candidate[] = [];
   for (const c of live) {
-    if (out.has(c)) drop(c.match, 'Ledger put some matching payments in another category');
-    else if (c.limited && !matched.has(c)) drop(c.match, 'limited to one account or direction, with no past payments to check it against');
+    if (out.has(c)) drop(c.match, 'Ledger put some of its payments somewhere else', c.kind);
+    else if (!(c.limited ? matched : anyHit).has(c)) drop(c.match, 'no past payment matches it', c.kind);
     else kept.push(c);
   }
 
@@ -1051,10 +1111,15 @@ export interface LedgerSetup {
 export async function ledgerSetup(empty: State, data: LedgerData, today: ISODate, ownerWords?: readonly string[]): Promise<LedgerSetup> {
   const plan = await planLedgerImport(empty, data, { today, ownerWords, categories: true, goals: true, rules: false });
   const p = plan.pay;
+  const oneoffNames = new Set(data.cats.filter((c) => c.oneoff).map((c) => foldName(cleanName(c.name, ownerWords))));
+  const oneoff = new Set(plan.categories.create.filter((c) => oneoffNames.has(foldName(c.name))).map((c) => c.id));
   return {
     pay: p ? { monthlyPay: p.monthlyPay, payDays: p.schedule.kind === 'monthlyDays' ? p.schedule.days : [15, 31], schedule: p.schedule, ...(p.patch.paycheck ? { paycheck: p.paycheck } : {}) } : null,
     bills: plan.categories.create.filter((c) => c.group === 'bills' && !c.endMonth).map((c) => ({ name: c.name, amount: c.monthlyBudget, due: c.dueDay ?? 1 })),
-    everyday: plan.categories.create.filter((c) => c.group === 'everyday' && !c.endMonth).map((c) => ({ name: c.name, amount: c.monthlyBudget })),
+    // Only categories with a budget that aren't one-off; the rest come over after setup at $0.
+    everyday: plan.categories.create
+      .filter((c) => c.group === 'everyday' && !c.endMonth && c.monthlyBudget > 0 && !oneoff.has(c.id))
+      .map((c) => ({ name: c.name, amount: c.monthlyBudget })),
     goals: plan.goals.create.map((g) => ({ name: g.name, target: g.target, saved: g.saved, month: g.targetMonth, monthly: g.monthly })),
     accounts: data.accounts.map((a) => {
       const bal = latestBalance(data, a);

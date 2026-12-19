@@ -53,8 +53,8 @@
   ]);
 
   // ---- Used Ledger before: its backup file fills in the setup steps. Kept in memory only, until
-  // setup is saved; then the rest (rules, income and transfer categories, spread purchases,
-  // pay-backs) comes over too.
+  // setup is saved; then the rest (rules, income and transfer categories, everyday categories
+  // with no budget or one-off, spread purchases, pay-backs) comes over too.
   let ledger = $state.raw<LedgerData | null>(null);
   let ledgerInput = $state<HTMLInputElement | null>(null);
 
@@ -90,6 +90,7 @@
         today: app.today,
         categories: true,
         onlyGroups: ['income', 'savings', 'transfer'],
+        unlistedEveryday: true,
         rules: true,
         goals: false,
         paybacks: true,
