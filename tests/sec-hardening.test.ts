@@ -169,11 +169,11 @@ describe('sync service', () => {
     await s.attach(store, session);
     await store.put('txns', { id: 't1', date: '2026-12-18', amount: -685, payee: 'Tim Hortons', accountId: 'x', categoryId: null, reviewed: true });
 
-    await expect(s.setup('me', 'r', 'tok', newRecoveryCode())).rejects.toBeInstanceOf(WrongSecret);
+    await expect(s.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', newRecoveryCode())).rejects.toBeInstanceOf(WrongSecret);
     expect(repo.files.size).toBe(0);
     expect(s.configured).toBe(false);
 
-    await s.setup('me', 'r', 'tok', code);
+    await s.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', code);
     expect(s.configured).toBe(true);
     expect(repo.files.has('keys/keyring.json')).toBe(true);
     s.detach();
@@ -188,7 +188,7 @@ describe('sync service', () => {
     a.makeTransport = () => repo;
     await a.attach(storeA, key);
     await storeA.put('txns', { id: 't1', date: '2026-12-18', amount: -100, payee: 'One', accountId: 'x', categoryId: null, reviewed: true });
-    await a.setup('me', 'r', 'tok', code);
+    await a.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', code);
     const snap = repo.snapshot();
     await storeA.put('txns', { id: 't2', date: '2026-12-18', amount: -200, payee: 'Two', accountId: 'x', categoryId: null, reviewed: true });
     expect(await a.syncNow()).toBe(true);
@@ -222,7 +222,7 @@ describe('rate limits', () => {
     const s = new SyncService();
     s.makeTransport = () => repo;
     await s.attach(store, key);
-    await s.setup('me', 'r', 'tok', code);
+    await s.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', code);
     let lists = 0;
     const realList = repo.list.bind(repo);
     repo.list = async () => {

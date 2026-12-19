@@ -11,6 +11,19 @@ It runs in your web browser and can be installed like an app. It works offline.
 3. Sync (optional) goes through a private GitHub repo that you own. GitHub only ever sees locked, scrambled files.
 4. Your **Recovery Kit** code is the master key. Nobody else has it, including us. Keep it on paper.
 5. If someone changes or deletes the sync files, the app stops syncing and warns you.
+6. **Bank files keep only numbers and a cleaned description.** When you import a CSV or OFX file,
+   the app keeps the date, the amount and a short description, nothing else. Card numbers,
+   account numbers, balances, pending rows and bank reference ids are never read or saved.
+   Descriptions are cleaned first: card and account numbers (any 4 or more digits, also masked
+   like `****1234`), emails, phone numbers, postal codes, street addresses and reference codes
+   are removed, and the name on any e-transfer or person-to-person payment is replaced with
+   "E-transfer sent" / "E-transfer received". Shop names stay ("TIM HORTONS #1234" becomes
+   "Tim Hortons"). Before you import, the preview shows exactly what will be saved and what was
+   removed, e.g. "Removed from this file: card numbers, 3 names, balances".
+7. **Words to always remove.** On the Import screen you can list words, like your own name, that
+   are always taken out of anything imported or typed (case and accents don't matter). The list
+   stays on this device, locked with your PIN. Saving it also cleans transactions already saved.
+   Earlier versions of an edited transaction stay in the encrypted change history.
 
 More detail: [SECURITY.md](SECURITY.md).
 

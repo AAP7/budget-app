@@ -24,7 +24,7 @@ describe('SyncService', () => {
     a.makeTransport = () => repo;
     await a.attach(storeA, key);
     await storeA.put('txns', { id: 't1', date: '2026-12-18', amount: -685, payee: 'Tim Hortons', accountId: 'x', categoryId: null, reviewed: true });
-    await a.setup('me', 'budget-data', 'github_pat_SECRET', code);
+    await a.setup('me', 'budget-data', 'github_pat_SECRET_0123456789abcdefghij', code);
     expect(a.configured).toBe(true);
     expect(a.error).toBeNull();
     expect([...repo.files.keys()].some((p) => p.startsWith('devices/devA/'))).toBe(true);
@@ -34,7 +34,7 @@ describe('SyncService', () => {
     expect(JSON.stringify(sealed)).not.toContain('SECRET');
 
     // Second device joins with the Recovery Kit code and gets the same key.
-    const keyB = await joinWithRepo('me', 'budget-data', 'tok', code, () => repo);
+    const keyB = await joinWithRepo('me', 'budget-data', 'github_pat_SECRET_0123456789abcdefghij', code, () => repo);
     const storeB = await openStore({ dbName: 'ui-sync-b', deviceId: 'devB', key: keyB });
     const b = new SyncService();
     b.makeTransport = () => repo;
@@ -74,7 +74,7 @@ describe('SyncService', () => {
     const s = new SyncService();
     s.makeTransport = () => repo;
     await s.attach(store, key);
-    await expect(s.setup('me', 'r', 't', newRecoveryCode())).rejects.toThrow('No access to that repo.');
+    await expect(s.setup('me', 'r', 'github_pat_SECRET_0123456789abcdefghij', newRecoveryCode())).rejects.toThrow('No access to that repo.');
     expect(s.configured).toBe(false);
     s.detach();
     store.close();

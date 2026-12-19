@@ -115,7 +115,8 @@ describe('saved CSV column mappings', () => {
     expect(first.saved).toBe(false);
     const fixed = { ...first.mapping, hasHeader: true, date: 0, payee: 1, amount: 2, debit: undefined, credit: undefined, dateFormat: 'mdy' as const };
     await rememberMapping(store, table, fixed);
-    expect(store.state().settings.csvMappings).toEqual({ 'when|who|txn|bal': { date: 0, payee: 1, amount: 2, hasHeader: true, dateFormat: 'mdy' } });
+    // Header words that aren't known column names ("When", "Who") are never saved: only "?".
+    expect(store.state().settings.csvMappings).toEqual({ '?|?|txn|bal': { date: 0, payee: 1, amount: 2, hasHeader: true, dateFormat: 'mdy' } });
 
     // Next month's file from the same bank: different rows, same layout.
     const next = parseCSV('When,Who,Txn,Bal\n01/02/2027,Hydro,-96.00,50\n');
@@ -160,14 +161,15 @@ describe('saved CSV column mappings', () => {
 
   it('keeps at most 30 layouts, newest last', async () => {
     const store = await openStore({ dbName: dbName() });
+    const layout = (i: number) => ['Date', 'Payee', 'Amount', ...Array(i).fill('Balance')];
     for (let i = 0; i < 32; i++) {
-      const table = parseCSV(`Date,Payee,Amount,Extra${i}\n2026-12-15,x,-1,y\n`);
+      const table = parseCSV(`${layout(i).join(',')}\n2026-12-15,x,-1${',5'.repeat(i)}\n`);
       await rememberMapping(store, table, guessMapping(table[0]));
     }
     const keys = Object.keys(store.state().settings.csvMappings!);
     expect(keys).toHaveLength(30);
-    expect(keys[29]).toBe('date|payee|amount|extra31');
-    expect(keys).not.toContain('date|payee|amount|extra0');
+    expect(keys[29]).toBe(layout(31).join('|').toLowerCase());
+    expect(keys).not.toContain('date|payee|amount');
     store.close();
   });
 });

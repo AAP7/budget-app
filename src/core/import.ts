@@ -1,7 +1,8 @@
 // Bank file import: CSV (with column mapping) and OFX/QFX, then dedupe against what's stored.
 import { diffDays, isISODate, iso } from './dates';
-import { fitImportKey, randomId, rowImportKey } from './ids';
+import { randomId, rowImportKey } from './ids';
 import { guessCategory, normalizePayee } from './rules';
+import { describeRemoved, guardText, guardTyped, scrubDescription, scrubDetailed, type RemovedCounts } from './privacy';
 import type { Cents, CsvColumnMapping, ID, ISODate, State, Txn } from './types';
 import type { Store } from './store';
 
@@ -66,34 +67,43 @@ function countOutsideQuotes(line: string, d: string): number {
   return n;
 }
 
-/** Column indices for a CSV. -1 / undefined = not present. Either `amount` or `debit`+`credit`. */
-export type CsvMapping = CsvColumnMapping;
+/**
+ * Column indices for a CSV. -1 / undefined = not present. Either `amount` or `debit`+`credit`.
+ * `memo` is extra description text (e.g. Scotiabank "Sub-description") that is merged into the
+ * description before it is cleaned. `status` lets pending rows be skipped; `direction` is a
+ * "Debit"/"Credit" column that sets the sign. Only column numbers are ever saved, never text.
+ * Columns not listed here (card numbers, balances, account numbers…) are never read.
+ */
+export type CsvMapping = CsvColumnMapping & { status?: number; direction?: number };
 
-const HEADER_HINTS: Record<'date' | 'payee' | 'amount' | 'debit' | 'credit' | 'account' | 'memo', RegExp> = {
+type HintKey = 'date' | 'payee' | 'amount' | 'debit' | 'credit' | 'memo' | 'status' | 'direction';
+const HEADER_HINTS: Record<HintKey, RegExp> = {
   date: /^(transaction |trans\.? |posted |posting )?date|^date/i,
-  payee: /payee|description|merchant|name|details|narrative|^transaction$/i,
+  payee: /payee|^description$|^transaction description$|merchant|^name$|^details$|narrative|^transaction$|^description\b/i,
   amount: /^(cad |transaction )?amount|^amount|^value$|^cad\$?$/i,
-  debit: /debit|withdraw|money out|paid out|^out$/i,
-  credit: /credit|deposit|money in|paid in|^in$/i,
-  account: /account|card/i,
-  memo: /memo|note|reference|^description 2$/i,
+  debit: /^debit$|debit amount|withdraw|money out|paid out|^out$/i,
+  credit: /^credit$|credit amount|deposit|money in|paid in|^in$/i,
+  memo: /sub-?\s?description|^description 2$|^memo$|^details 2$|^extended description$/i,
+  status: /^(transaction )?status$|^state$/i,
+  direction: /type of transaction|^transaction type$|^type$|^dr\/cr$|^cr\/dr$|^debit\/credit$|^credit\/debit$/i,
 };
 
 /** Guess which column is which from header names (and whether row 0 is a header at all). */
 export function guessMapping(headers: string[]): CsvMapping {
-  const find = (key: keyof typeof HEADER_HINTS, taken: Set<number>) => {
+  const find = (key: HintKey, taken: Set<number>) => {
     const i = headers.findIndex((h, idx) => !taken.has(idx) && HEADER_HINTS[key].test(h.trim()));
     if (i >= 0) taken.add(i);
     return i;
   };
   const taken = new Set<number>();
   const date = find('date', taken);
+  const direction = find('direction', taken);
+  const status = find('status', taken);
+  const memo = find('memo', taken);
   const debit = find('debit', taken);
   const credit = find('credit', taken);
   const amount = find('amount', taken);
   const payee = find('payee', taken);
-  const memo = find('memo', taken);
-  const account = find('account', taken);
   const hasHeader = date >= 0 || payee >= 0 || amount >= 0 || debit >= 0;
   if (!hasHeader) {
     // Headerless file (e.g. some bank exports): guess from the values of this first row.
@@ -109,14 +119,40 @@ export function guessMapping(headers: string[]): CsvMapping {
   } else {
     m.amount = amount >= 0 ? amount : debit >= 0 ? debit : credit;
   }
-  if (account >= 0) m.account = account;
-  if (memo >= 0) m.memo = memo;
+  if (memo >= 0 && memo !== payee) m.memo = memo;
+  if (status >= 0) m.status = status;
+  if (direction >= 0 && m.amount !== undefined) m.direction = direction;
   return m;
+}
+
+/**
+ * Words a bank column name is made of. A header row is only used in a saved layout key when
+ * every word is one of these, so a title row or a data row holding a name or a number can never
+ * end up in synced settings.
+ */
+const HEADER_WORDS = new Set(
+  (
+    'filter date dates posted posting post transaction transactions trans txn description descriptions sub subdescription desc details detail ' +
+    'payee merchant name narrative memo note notes amount amounts value debit debits credit credits withdrawal withdrawals deposit deposits ' +
+    'balance bal running status state type of card number no account acct reference ref category categories cad usd currency money in out ' +
+    'paid associated cheque check id time original foreign exchange rate fx effective value extended code dr cr and the bank'
+  ).split(' '),
+);
+
+/** One header made safe for a layout key: known column words only, else "?". */
+function safeHeader(h: string): string {
+  const words = h
+    .trim()
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  if (!words.length && !h.trim()) return '';
+  return words.length && words.every((w) => HEADER_WORDS.has(w)) && !/\d|@/.test(h) ? words.join(' ') : '?';
 }
 
 /** Key for remembering a mapping per bank file layout (header names). */
 export function headerSignature(headers: string[]): string {
-  return headers.map((h) => h.trim().toLowerCase()).join('|');
+  return headers.map(safeHeader).join('|');
 }
 
 /**
@@ -142,7 +178,7 @@ export function mappingFits(m: unknown, width: number): m is CsvMapping {
   const col = (v: unknown, required: boolean) =>
     v === undefined || v === null ? !required : Number.isInteger(v) && (v as number) >= -1 && (v as number) < width && (!required || (v as number) >= 0);
   if (typeof x.hasHeader !== 'boolean' || !col(x.date, true) || !col(x.payee, false)) return false;
-  if (!col(x.account, false) || !col(x.memo, false)) return false;
+  if (!col(x.account, false) || !col(x.memo, false) || !col(x.status, false) || !col(x.direction, false)) return false;
   if (x.dateFormat !== undefined && !['ymd', 'mdy', 'dmy'].includes(x.dateFormat as string)) return false;
   if (x.negate !== undefined && typeof x.negate !== 'boolean') return false;
   const single = col(x.amount, true);
@@ -154,7 +190,7 @@ export function mappingFits(m: unknown, width: number): m is CsvMapping {
 export function savedMapping(s: State, table: string[][]): CsvMapping | null {
   const m = s.settings.csvMappings?.[csvSignature(table)];
   const width = Math.max(0, ...table.slice(0, 50).map((r) => r.length));
-  return mappingFits(m, width) ? { ...m } : null;
+  return mappingFits(m, width) ? cleanMapping(m) : null;
 }
 
 /** Saved mapping if there is one, else a guess from the first row. `saved` says which. */
@@ -163,17 +199,20 @@ export function mappingFor(s: State, table: string[][]): { mapping: CsvMapping; 
   return saved ? { mapping: saved, saved: true } : { mapping: guessMapping(table[0] ?? []), saved: false };
 }
 
-/** Only the known fields, so nothing odd from the UI ends up in synced settings. */
-function cleanMapping(m: CsvMapping): CsvMapping {
+/**
+ * Only the known fields (column numbers and two flags), so nothing odd from the UI, and never
+ * any text from the file, ends up in synced settings. The old `account` column is dropped.
+ */
+export function cleanMapping(m: CsvMapping): CsvMapping {
   const out: CsvMapping = { date: m.date, payee: m.payee, hasHeader: !!m.hasHeader };
-  for (const k of ['amount', 'debit', 'credit', 'account', 'memo'] as const) {
+  for (const k of ['amount', 'debit', 'credit', 'memo', 'status', 'direction'] as const) {
     if (typeof m[k] === 'number' && m[k]! >= 0) out[k] = m[k];
   }
   if (out.amount !== undefined) {
     delete out.debit;
     delete out.credit;
-  }
-  if (m.dateFormat) out.dateFormat = m.dateFormat;
+  } else delete out.direction;
+  if (m.dateFormat && ['ymd', 'mdy', 'dmy'].includes(m.dateFormat)) out.dateFormat = m.dateFormat;
   if (m.negate) out.negate = true;
   return out;
 }
@@ -296,57 +335,107 @@ export function parseAmount(raw: string): Cents | null {
 
 // ------------------------------------------------------------------ rows
 
-/** One bank line before it becomes a Txn. */
+/**
+ * One bank line before it becomes a Txn. Only these three fields ever leave the parser:
+ * the description is already scrubbed (see privacy.ts), and nothing else from the file
+ * (card or account numbers, balances, bank ids, memos) is kept.
+ */
 export interface ImportRow {
   date: ISODate;
   /** Negative = money out. */
   amount: Cents;
+  /** Cleaned description. */
   payee: string;
-  memo?: string;
-  /** OFX FITID (bank's own id) when present. */
-  fitId?: string;
-  /** CSV account column value, if mapped. */
-  account?: string;
+}
+
+export interface ImportOptions {
+  /** The owner's words to always remove (names…). */
+  ownerWords?: readonly string[];
+}
+
+/** What was taken out of a file, for "Removed from this file: …". Counts are rows, not matches. */
+export interface RemovedSummary {
+  /** Rows per kind of thing removed from descriptions. */
+  rows: RemovedCounts;
+  /** Whole columns that were never read, in words: "card numbers", "balances". */
+  columns: string[];
+  /** Pending / authorised rows skipped (they come in once posted). */
+  pending: number;
 }
 
 export interface CsvRowsResult {
   rows: ImportRow[];
-  /** 1-based line numbers (in the table) that could not be read, with a reason. */
+  /** 1-based line numbers (in the table) that could not be read, with a reason (never the cell text). */
   errors: { line: number; reason: string }[];
   dateFormat: DateFormat;
+  removed: RemovedSummary;
 }
 
-/** Apply a mapping to a parsed CSV table. */
-export function csvToRows(table: string[][], mapping: CsvMapping): CsvRowsResult {
+/** Status values of rows that are not final yet. They come back posted in a later file. */
+const PENDING = /pending|authori[sz]|on hold|\bhold\b|processing|not posted|en attente/i;
+
+/** Words for the columns a mapping leaves out, from their header names. */
+export function droppedColumns(headers: string[], m: CsvMapping): string[] {
+  const used = new Set([m.date, m.payee, m.amount, m.debit, m.credit, m.memo, m.status, m.direction].filter((i): i is number => typeof i === 'number' && i >= 0));
+  const out = new Set<string>();
+  headers.forEach((h, i) => {
+    if (used.has(i)) return;
+    if (!m.hasHeader) return void out.add('other columns');
+    const x = h.toLowerCase();
+    if (/card/.test(x)) out.add('card numbers');
+    else if (/account|acct|transit|branch|iban|routing/.test(x)) out.add('account numbers');
+    else if (/balance|\bbal\b/.test(x)) out.add('balances');
+    else if (/name|customer|holder|member/.test(x)) out.add('names');
+    else if (/ref|confirm|id\b|number|no\b/.test(x)) out.add('reference numbers');
+    else if (x.trim() && !/filter|status|type|category/.test(x)) out.add('other columns');
+  });
+  return [...out];
+}
+
+function scrubRow(text: string, amount: Cents, ownerWords: readonly string[] | undefined, seen: RemovedCounts): string {
+  const r = scrubDetailed(text, { ownerWords, amount });
+  for (const k of Object.keys(r.removed) as (keyof RemovedCounts)[]) seen[k] = (seen[k] ?? 0) + 1;
+  return r.text;
+}
+
+/** Apply a mapping to a parsed CSV table. Descriptions come back scrubbed; unmapped columns are never read. */
+export function csvToRows(table: string[][], mapping: CsvMapping, opts: ImportOptions = {}): CsvRowsResult {
   const body = mapping.hasHeader ? table.slice(1) : table;
   const offset = mapping.hasHeader ? 2 : 1;
   const fmt = mapping.dateFormat ?? detectDateFormat(body.map((r) => r[mapping.date] ?? ''));
   const rows: ImportRow[] = [];
   const errors: CsvRowsResult['errors'] = [];
+  const removed: RemovedSummary = { rows: {}, columns: droppedColumns(table[0] ?? [], mapping), pending: 0 };
   const cell = (r: string[], i?: number) => (i !== undefined && i >= 0 ? (r[i] ?? '').trim() : '');
   body.forEach((r, idx) => {
     const line = idx + offset;
+    if (mapping.status !== undefined && mapping.status >= 0 && PENDING.test(cell(r, mapping.status))) {
+      removed.pending++;
+      return;
+    }
     const date = parseDateValue(cell(r, mapping.date), fmt);
-    if (!date) return errors.push({ line, reason: `Can't read the date "${cell(r, mapping.date)}"` });
+    if (!date) return errors.push({ line, reason: "can't read the date" });
     let amount: Cents | null;
     if (mapping.amount !== undefined && mapping.amount >= 0) {
       amount = parseAmount(cell(r, mapping.amount));
+      if (amount !== null && mapping.direction !== undefined && mapping.direction >= 0) {
+        const d = cell(r, mapping.direction).toLowerCase();
+        if (/^(debit|dr|d|withdrawal|purchase|db)$/.test(d)) amount = -Math.abs(amount);
+        else if (/^(credit|cr|c|deposit)$/.test(d)) amount = Math.abs(amount);
+      }
     } else {
       const debit = parseAmount(cell(r, mapping.debit));
       const credit = parseAmount(cell(r, mapping.credit));
       amount = debit === null && credit === null ? null : Math.abs(credit ?? 0) - Math.abs(debit ?? 0);
     }
-    if (amount === null) return errors.push({ line, reason: 'No amount' });
+    if (amount === null) return errors.push({ line, reason: 'no amount' });
     if (mapping.negate) amount = -amount;
-    const memo = cell(r, mapping.memo);
-    const payee = cell(r, mapping.payee) || memo || 'Unknown';
-    const row: ImportRow = { date, amount, payee };
-    if (memo && memo !== payee) row.memo = memo;
-    const account = cell(r, mapping.account);
-    if (account) row.account = account;
-    rows.push(row);
+    const main = cell(r, mapping.payee);
+    const extra = cell(r, mapping.memo);
+    const text = extra && extra !== main ? `${main} ${extra}` : main;
+    rows.push({ date, amount, payee: scrubRow(text, amount, opts.ownerWords, removed.rows) });
   });
-  return { rows, errors, dateFormat: fmt };
+  return { rows, errors, dateFormat: fmt, removed };
 }
 
 // ------------------------------------------------------------------ OFX / QFX
@@ -354,16 +443,25 @@ export function csvToRows(table: string[][], mapping: CsvMapping): CsvRowsResult
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 const decode = (s: string) =>
   s
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Math.min(+n, 0x10ffff)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(Math.min(parseInt(n, 16), 0x10ffff)))
     .replace(/&([a-z]+);/gi, (m, n) => ENTITIES[n.toLowerCase()] ?? m);
+
+export interface OfxResult {
+  rows: ImportRow[];
+  removed: RemovedSummary;
+}
 
 /**
  * Parse STMTTRN entries from OFX 1.x (SGML, unclosed leaf tags) or OFX 2.x (XML).
- * DTPOSTED → date (first 8 digits), TRNAMT → cents, NAME (or MEMO) → payee, FITID kept.
+ * Reads only DTPOSTED (date), TRNAMT (amount) and NAME + MEMO (scrubbed into one description).
+ * Account ids (ACCTID, BANKID), FITIDs, check numbers and everything else are never read.
  */
-export function parseOFX(text: string): ImportRow[] {
+export function parseOFXDetailed(text: string, opts: ImportOptions = {}): OfxResult {
   const out: ImportRow[] = [];
+  const removed: RemovedSummary = { rows: {}, columns: [], pending: 0 };
+  if (/<ACCTID>|<BANKID>|<BRANCHID>/i.test(text)) removed.columns.push('account numbers');
+  if (/<BALAMT>/i.test(text)) removed.columns.push('balances');
   const blocks = text.split(/<STMTTRN>/i).slice(1);
   for (const raw of blocks) {
     const block = raw.split(/<\/STMTTRN>/i)[0];
@@ -377,13 +475,20 @@ export function parseOFX(text: string): ImportRow[] {
     if (!date || !isISODate(date) || amount === null) continue;
     const name = tag('NAME');
     const memo = tag('MEMO');
-    const row: ImportRow = { date, amount, payee: name || memo || 'Unknown' };
-    if (memo && memo !== row.payee) row.memo = memo;
-    const fit = tag('FITID');
-    if (fit) row.fitId = fit;
-    out.push(row);
+    const desc = memo && memo !== name ? `${name} ${memo}` : name || memo;
+    out.push({ date, amount, payee: scrubRow(desc, amount, opts.ownerWords, removed.rows) });
   }
-  return out;
+  return { rows: out, removed };
+}
+
+/** Rows only. See `parseOFXDetailed`. */
+export function parseOFX(text: string, opts: ImportOptions = {}): ImportRow[] {
+  return parseOFXDetailed(text, opts).rows;
+}
+
+/** "card numbers, 3 names, balances" for a file's RemovedSummary ('' when nothing). */
+export function removedText(r: RemovedSummary): string {
+  return describeRemoved(r.rows, r.columns);
 }
 
 // ------------------------------------------------------------------ to txns and dedupe
@@ -410,35 +515,33 @@ const KEY_SUFFIXES = new Set(['inc', 'ltd', 'ca', 'com', 'co', 'corp', 'llc']);
 
 /**
  * Turn rows into unreviewed Txns with deterministic import keys:
- * OFX rows with a FITID → sha256(account|FITID); others → sha256(account|date|amount|payee|k),
- * where k counts identical (date, amount, payee) rows earlier in the same file — so two real
- * $5 coffees on the same day both import, and re-importing the file skips both.
- * categoryId is null here; planImport fills in guesses.
+ * sha256(account|date|amount|keyPayee(cleaned description)|k), where k counts identical
+ * (date, amount, payee) rows earlier in the same file, so two real $5 coffees on the same day
+ * both import, and re-importing the file skips both. Keys are built only from the scrubbed
+ * description, so no hash of a card number, name or bank id is ever stored. The description is
+ * guarded once more here (no digit run of 4+, no email) in case a caller skipped the parser.
+ * No note is written. categoryId is null here; planImport fills in guesses.
  */
 export async function toTxns(rows: ImportRow[], accountId: ID): Promise<Txn[]> {
   const seen = new Map<string, number>();
   return Promise.all(
     rows.map(async (r) => {
-      const norm = keyPayee(r.payee);
-      let importKey: string;
-      if (r.fitId) importKey = await fitImportKey(accountId, r.fitId);
-      else {
-        const sig = `${r.date}|${r.amount}|${norm}`;
-        const k = seen.get(sig) ?? 0;
-        seen.set(sig, k + 1);
-        importKey = await rowImportKey(accountId, r.date, r.amount, norm, k);
-      }
+      const payee = guardText(r.payee) || 'Bank transaction';
+      const norm = keyPayee(payee);
+      const sig = `${r.date}|${r.amount}|${norm}`;
+      const k = seen.get(sig) ?? 0;
+      seen.set(sig, k + 1);
+      const importKey = await rowImportKey(accountId, r.date, r.amount, norm, k);
       const t: Txn = {
         id: randomId(),
         date: r.date,
         amount: r.amount,
-        payee: r.payee,
+        payee,
         accountId,
         categoryId: null,
         reviewed: false,
         importKey,
       };
-      if (r.memo) t.note = r.memo;
       return t;
     }),
   );
@@ -481,12 +584,25 @@ export function planImport(s: State, txns: Txn[]): ImportPlan {
   // Keys of txns the person deleted count as known: re-importing never brings them back.
   const known = new Set<string>(Object.keys(s.deletedImportKeys ?? {}));
   const manual: Txn[] = [];
+  /** importKey → live imported txn, and imported txns by (account|date|amount|payee). */
+  const byKey = new Map<string, Txn>();
+  const bySig = new Map<string, Txn[]>();
+  const sigOf = (t: Txn) => `${t.accountId}|${t.date}|${t.amount}|${keyPayee(t.payee)}`;
   for (const t of Object.values(s.txns)) {
     if (t.deleted) continue;
-    if (t.importKey) known.add(t.importKey);
-    else manual.push(t);
+    if (t.importKey) {
+      known.add(t.importKey);
+      byKey.set(t.importKey, t);
+      const sig = sigOf(t);
+      bySig.set(sig, [...(bySig.get(sig) ?? []), t]);
+    } else manual.push(t);
   }
   const used = new Set<ID>();
+  // Existing imported rows already accounted for by an exact key match.
+  for (const t of txns) {
+    const hit = t.importKey ? byKey.get(t.importKey) : undefined;
+    if (hit) used.add(hit.id);
+  }
   const plan: ImportPlan = { fresh: [], duplicates: [], matched: [] };
   for (const t of txns) {
     if (t.importKey && known.has(t.importKey)) {
@@ -494,6 +610,14 @@ export function planImport(s: State, txns: Txn[]): ImportPlan {
       continue;
     }
     if (t.importKey) known.add(t.importKey);
+    // Same bank row imported before under a different key (e.g. the cleaning words changed
+    // since): same account, date, amount and cleaned description. Each old row counts once.
+    const twin = (bySig.get(sigOf(t)) ?? []).find((x) => !used.has(x.id));
+    if (twin) {
+      used.add(twin.id);
+      plan.duplicates.push(t);
+      continue;
+    }
     const candidate = manual
       .filter(
         (m) =>
@@ -524,3 +648,30 @@ export async function commitImport(store: Store, plan: ImportPlan): Promise<{ ad
   return { added: plan.fresh.length, merged: plan.matched.length };
 }
 
+
+/**
+ * Clean transactions that are already stored: imported descriptions are scrubbed again (with
+ * the owner's words), and on every transaction emails, masked card numbers, long digit runs and
+ * the owner's words are taken out of payee and note. Use after adding words to the list, or
+ * for data imported before scrubbing existed. Returns how many transactions changed.
+ * Note: earlier versions stay in the encrypted change history until it is compacted.
+ */
+export async function cleanStoredTxns(store: Store, ownerWords: readonly string[]): Promise<number> {
+  const changes: { id: ID; value: Record<string, unknown> }[] = [];
+  for (const t of Object.values(store.state().txns)) {
+    if (t.deleted) continue;
+    const value: Record<string, unknown> = {};
+    const payee = t.importKey ? scrubDescription(t.payee, ownerWords, t.amount) : guardTyped(t.payee, ownerWords) || (t.amount < 0 ? 'Spending' : 'Money in');
+    if (payee !== t.payee) value.payee = payee;
+    if (t.note !== undefined) {
+      const note = guardTyped(t.note, ownerWords);
+      if (note !== t.note) value.note = note || null;
+    }
+    if (Object.keys(value).length) changes.push({ id: t.id, value });
+  }
+  if (!changes.length) return 0;
+  await store.batch(async () => {
+    for (const c of changes) await store.patch('txns', c.id, c.value);
+  });
+  return changes.length;
+}

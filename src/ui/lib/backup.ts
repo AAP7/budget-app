@@ -55,7 +55,12 @@ export function parseBackup(text: string): BackupFile {
   } catch {
     throw new Error("That file isn't a budget backup.");
   }
-  if (f?.format !== 'budget-backup' || f.v !== 1 || !f.data?.iv || !f.recovery) throw new Error("That file isn't a budget backup this app can read.");
+  if (
+    f?.format !== 'budget-backup' || f.v !== 1 ||
+    typeof f.data?.iv !== 'string' || typeof f.data?.ct !== 'string' ||
+    !f.recovery || typeof f.recovery !== 'object' ||
+    typeof f.createdAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(f.createdAt)
+  ) throw new Error("That file isn't a budget backup this app can read.");
   return f;
 }
 

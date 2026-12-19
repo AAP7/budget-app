@@ -34,7 +34,12 @@ interface SyncRecord {
 export interface DeviceInfo { id: string; name?: string; lastSeq: number; lastSeenAt: number }
 
 /** What the service needs from a transport (GitHubTransport in the app, a fake in tests). */
-export type SyncTransport = Transport & { checkAccess(): Promise<AccessCheck>; tokenExpiresAt?: Date };
+export type SyncTransport = Transport & {
+  checkAccess(): Promise<AccessCheck>;
+  tokenExpiresAt?: Date;
+  /** Can this token also write to another repo? (GitHubTransport implements it.) */
+  canWriteRepo?(owner: string, repo: string): Promise<boolean>;
+};
 export type TransportFactory = (c: { owner: string; repo: string; token: string }) => SyncTransport;
 const githubFactory: TransportFactory = (c) => new GitHubTransport(c);
 
@@ -54,12 +59,62 @@ export function guessDeviceName(): string {
   return 'This device';
 }
 
+/** The GitHub repo whose Pages site is serving this app (owner.github.io/repo/), if any. */
+export function hostingRepo(loc: { hostname: string; pathname: string } | undefined = globalThis.location): { owner: string; repo: string } | null {
+  if (!loc) return null;
+  const m = /^([A-Za-z0-9-]+)\.github\.io$/i.exec(loc.hostname);
+  if (!m) return null;
+  const first = loc.pathname.split('/').filter(Boolean)[0];
+  return { owner: m[1], repo: first ? decodeURIComponent(first) : `${m[1]}.github.io` };
+}
+
+/**
+ * Refuse sync settings that would put the whole budget at risk if the token leaked:
+ * - only fine-grained tokens (github_pat_…): a classic token reaches every repo the person owns;
+ * - only private repos: the files are encrypted, but nobody else should be able to copy them;
+ * - never a token that can also write the repo this app's code is published from: a thief could
+ *   publish a changed app that reads everything on every device.
+ */
+export async function checkSyncTarget(
+  transport: SyncTransport,
+  owner: string,
+  repo: string,
+  token: string,
+  host: { owner: string; repo: string } | null = hostingRepo(),
+): Promise<void> {
+  if (!/^github_pat_[A-Za-z0-9_]{20,}$/.test(token.trim())) {
+    throw new Error('Use a fine-grained sync key (it starts with github_pat_) that can only reach your budget repo. Older "classic" tokens can reach all your repos.');
+  }
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (host && same(host.owner, owner) && same(host.repo, repo)) {
+    throw new Error("That is the repo this app's code lives in, and it is public. Make a separate private repo for your budget.");
+  }
+  const access = await transport.checkAccess();
+  if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
+  if (access.isPrivate === false) {
+    throw new Error('That repo is public. Make it private on GitHub (Settings → Danger zone → Change visibility), then try again.');
+  }
+  if (host && transport.canWriteRepo && (await transport.canWriteRepo(host.owner, host.repo))) {
+    throw new Error(
+      `This sync key can also change ${host.owner}/${host.repo}, where this app's code lives. Make a new key with "Only select repositories" and pick just your budget repo.`,
+    );
+  }
+}
+
 /** Turn any error from setup/sync into one plain sentence. */
 export function plainError(e: unknown): string {
-  if (e instanceof SyncAlarm || e instanceof SyncSetupError || e instanceof GitHubError) return e.message;
+  if (e instanceof SyncAlarm || e instanceof SyncSetupError || e instanceof GitHubError || e instanceof SyncPaused) return e.message;
   if (e instanceof Error && e.name === 'WrongSecret') return e.message;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return "You're offline. Sync will try again when you're back.";
   return e instanceof Error ? e.message : 'Something went wrong.';
+}
+
+/** Sync refused to run for a safety reason (shown to the person as is). */
+export class SyncPaused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SyncPaused';
+  }
 }
 
 export class SyncService {
@@ -89,6 +144,8 @@ export class SyncService {
   #running: Promise<void> | null = null;
   /** GitHub asked us to slow down: no automatic rounds before this time (ms). */
   #pausedUntil = 0;
+  /** The repo's visibility was checked this session (it can be flipped to public later). */
+  #privacyChecked = false;
 
   async attach(store: Store, key: CryptoKey) {
     this.detach();
@@ -121,6 +178,7 @@ export class SyncService {
     this.#rec = null;
     this.#transport = null;
     this.#transportKey = '';
+    this.#privacyChecked = false;
     this.configured = false;
     this.devices = [];
     this.error = null;
@@ -174,6 +232,13 @@ export class SyncService {
     this.syncing = true;
     this.#running = (async () => {
       try {
+        if (!this.#privacyChecked && typeof transport.checkAccess === 'function') {
+          const access = await transport.checkAccess();
+          if (access.ok && access.isPrivate === false) {
+            throw new SyncPaused('Sync is paused: your budget repo is now public. Make it private on GitHub (Settings → Danger zone → Change visibility), then press Sync now.');
+          }
+          if (access.ok) this.#privacyChecked = true;
+        }
         const res = await withSyncLock(() => syncOnce({
           transport,
           key,
@@ -222,8 +287,7 @@ export class SyncService {
     if (vault) dek = await unwrapWithRecovery(vault.recovery, recoveryCode);
     else if (!dek.extractable) throw new Error('Unlock first.');
     const transport = this.makeTransport({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
-    const access = await transport.checkAccess();
-    if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
+    await checkSyncTarget(transport, owner.trim(), repo.trim(), token);
     await setupSync(transport, dek, recoveryCode);
     await this.saveConfig({ owner: owner.trim(), repo: repo.trim(), token: token.trim(), deviceName: this.deviceName || guessDeviceName() });
     await this.syncNow();
@@ -269,7 +333,6 @@ export const syncService = new SyncService();
 /** New device: fetch the keyring with the Recovery Kit code and return the data key. */
 export async function joinWithRepo(owner: string, repo: string, token: string, recoveryCode: string, factory: TransportFactory = githubFactory): Promise<CryptoKey> {
   const transport = factory({ owner: owner.trim(), repo: repo.trim(), token: token.trim() });
-  const access = await transport.checkAccess();
-  if (!access.ok) throw new Error(access.message ?? 'Could not reach that repo.');
+  await checkSyncTarget(transport, owner.trim(), repo.trim(), token);
   return joinSync(transport, recoveryCode);
 }

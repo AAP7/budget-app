@@ -123,9 +123,9 @@ export class GitHubTransport implements Transport {
     this.author = opts.author ?? { name: 'sync', email: 'sync@example.invalid' };
   }
 
-  private url(p: string): string {
+  private url(p: string, owner = this.owner, repo = this.repo): string {
     // The token is only ever sent to this one origin, in a header (never in a URL).
-    return `${API}/repos/${this.owner}/${this.repo}${p}`;
+    return `${API}/repos/${owner}/${repo}${p}`;
   }
 
   private blobCacheBytes = 0;
@@ -139,7 +139,13 @@ export class GitHubTransport implements Transport {
     this.blobCacheBytes += bytes.length;
   }
 
-  private async raw(method: string, path: string, body?: unknown, extra: Record<string, string> = {}): Promise<Response> {
+  private async raw(
+    method: string,
+    path: string,
+    body?: unknown,
+    extra: Record<string, string> = {},
+    target?: { owner: string; repo: string },
+  ): Promise<Response> {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${this.token}`,
@@ -149,7 +155,7 @@ export class GitHubTransport implements Transport {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let res: Response;
     try {
-      res = await this.f(this.url(path), {
+      res = await this.f(this.url(path, target?.owner, target?.repo), {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -371,6 +377,18 @@ export class GitHubTransport implements Transport {
   }
 
   // ------------------------------------------------------------ setup screen
+
+  /**
+   * True if this token can write to some *other* repo (e.g. the repo that hosts this app's code).
+   * A token that can push to the app's own repo would let a thief publish a booby-trapped app
+   * to every device, so setup refuses it. Probes with a harmless, unreferenced empty blob.
+   */
+  async canWriteRepo(owner: string, repo: string): Promise<boolean> {
+    if (!NAME_RE.test(owner) || !NAME_RE.test(repo) || owner === '..' || repo === '..' || owner === '.' || repo === '.') return false;
+    const res = await this.raw('POST', '/git/blobs', { content: '', encoding: 'utf-8' }, {}, { owner, repo });
+    // 409 = empty repo: the blob API cannot answer; assume the worst.
+    return res.ok || res.status === 409;
+  }
 
   /** Check the token and repo for the setup screen. Never throws for GitHub problems. */
   async checkAccess(): Promise<AccessCheck> {

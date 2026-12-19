@@ -1,7 +1,19 @@
-# Keeps the pinned GitHub Actions below up to date (opens a pull request once a month).
+# Opens pull requests to update pinned GitHub Actions and npm dev dependencies.
+# Every update is reviewed and merged by hand: never turn on auto-merge for this repo.
+# The cooldown waits a week after a release before proposing it, so a hijacked package
+# version is usually caught and pulled before it reaches us.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

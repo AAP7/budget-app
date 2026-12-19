@@ -69,12 +69,12 @@
 
   // ---- accounts
   const accts = $derived(accountBalances(app.state));
-  let editAcct = $state<{ id: string; name: string; kind: AccountKind; amount: number; owed: boolean; last4: string; isNew: boolean } | null>(null);
+  let editAcct = $state<{ id: string; name: string; kind: AccountKind; amount: number; owed: boolean; isNew: boolean } | null>(null);
   function startAcct(id: string | null) {
     const a = id ? accts.find((x) => x.account.id === id) : null;
     editAcct = a
-      ? { id: a.account.id, name: a.account.name, kind: a.account.kind, amount: Math.abs(a.balance), owed: a.balance < 0, last4: a.account.last4 ?? '', isNew: false }
-      : { id: randomId(), name: '', kind: 'chequing', amount: 0, owed: false, last4: '', isNew: true };
+      ? { id: a.account.id, name: a.account.name, kind: a.account.kind, amount: Math.abs(a.balance), owed: a.balance < 0, isNew: false }
+      : { id: randomId(), name: '', kind: 'chequing', amount: 0, owed: false, isNew: true };
   }
   async function saveAcct(e: SubmitEvent) {
     e.preventDefault();
@@ -82,7 +82,7 @@
     const a = editAcct;
     const current = accts.find((x) => x.account.id === a.id);
     const balance = a.owed ? -a.amount : a.amount;
-    const row: Record<string, unknown> = { id: a.id, name: a.name.trim(), kind: a.kind, last4: a.last4.replace(/\D/g, '').slice(-4) || undefined };
+    const row: Record<string, unknown> = { id: a.id, name: a.name.trim(), kind: a.kind, last4: undefined }; // card digits are never kept
     // A changed balance becomes the new starting point as of today.
     if (a.isNew || !current || current.balance !== balance) {
       row.openingBalance = balance;
@@ -224,7 +224,7 @@
     <div class="stack0">
       {#each accts as a (a.account.id)}
         <button type="button" class="row as-btn" onclick={() => startAcct(a.account.id)}>
-          <span class="grow">{a.account.name}{a.account.last4 ? ` ••${a.account.last4}` : ''}</span>
+          <span class="grow">{a.account.name}</span>
           <span class="small muted num">{money(a.balance)}</span>
           <Icon name="chevron" size={16} stroke="#59616A" />
         </button>
@@ -244,7 +244,6 @@
             <option value="credit">Credit card</option><option value="cash">Cash</option>
           </select>
         </label>
-        <label class="field"><span>Last 4 digits (optional)</span><input class="input" bind:value={editAcct.last4} inputmode="numeric" maxlength="4" /></label>
       </div>
       <MoneyField bind:cents={editAcct.amount} label={editAcct.owed ? 'You owe today' : 'Balance today'} />
       <label class="check"><input type="checkbox" bind:checked={editAcct.owed} /> This is money I owe (below zero)</label>

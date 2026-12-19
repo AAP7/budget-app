@@ -13,6 +13,8 @@ export type Phase = 'loading' | 'welcome' | 'locked' | 'ready';
 
 /** How long the app may sit hidden before it locks again. */
 export const LOCK_AFTER_MS = 5 * 60 * 1000;
+/** How long the app may sit open on screen with nobody touching it before it locks. */
+export const IDLE_LOCK_MS = 5 * 60 * 1000;
 export const STORE_DB = 'budget';
 
 export function localToday(): ISODate {
@@ -34,6 +36,8 @@ class AppSession {
   #unsub: (() => void) | null = null;
   #hiddenAt = 0;
   #hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+  #lastActive = Date.now();
+  #channel: BroadcastChannel | null = null;
 
   toReviewCount = $derived(Object.values(this.state.txns).filter((t) => !t.reviewed).length);
 
@@ -42,7 +46,26 @@ class AppSession {
     this.phase = this.vault ? 'locked' : 'welcome';
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => this.#onVisibility());
+      // Idle lock: an unlocked budget left open on a desk locks itself even while it is on screen.
+      const touch = () => (this.#lastActive = Date.now());
+      for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+        document.addEventListener(ev, touch, { capture: true, passive: true });
+      }
+      setInterval(() => this.checkIdle(), 15_000);
     }
+    // Locking (or wiping) in one tab locks every other open tab of the app too.
+    if (typeof BroadcastChannel !== 'undefined') {
+      this.#channel = new BroadcastChannel('budget-session');
+      this.#channel.onmessage = (e) => {
+        if (e.data === 'lock' && this.phase === 'ready') this.lock(false);
+        if (e.data === 'wipe') { this.lock(false); this.vault = null; this.phase = 'welcome'; }
+      };
+    }
+  }
+
+  /** Lock if nobody has touched the app for IDLE_LOCK_MS. */
+  checkIdle(now = Date.now()) {
+    if (this.phase === 'ready' && now - this.#lastActive > IDLE_LOCK_MS) this.lock();
   }
 
   #onVisibility() {
@@ -80,13 +103,15 @@ class AppSession {
   }
 
   enter() {
+    this.#lastActive = Date.now();
     this.phase = 'ready';
     void syncService.maybeAutoSync();
   }
 
-  lock() {
+  lock(broadcast = true) {
+    if (broadcast) this.#channel?.postMessage('lock');
     clearTimeout(this.#hiddenTimer);
-    this.resumeHash = location.hash;
+    this.resumeHash = typeof location !== "undefined" ? location.hash : "";
     this.#unsub?.();
     this.#unsub = null;
     syncService.detach();
@@ -104,7 +129,8 @@ class AppSession {
 
   /** Delete every local database for this app and start over. */
   async wipe() {
-    this.lock();
+    this.lock(false);
+    this.#channel?.postMessage('wipe');
     await kvWipe();
     const dbs = (await indexedDB.databases?.()) ?? [{ name: STORE_DB }];
     await Promise.all(
@@ -123,6 +149,12 @@ class AppSession {
     try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage may be disabled */ }
     try {
       if (typeof caches !== 'undefined') await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    } catch { /* ignore */ }
+    try {
+      const regs = (await navigator.serviceWorker?.getRegistrations?.()) ?? [];
+      // Only this app's own worker: other sites on the same github.io origin are not ours to touch.
+      const base = new URL('./', location.href).href;
+      await Promise.all(regs.filter((r) => r.scope === base).map((r) => r.unregister()));
     } catch { /* ignore */ }
     this.vault = null;
     this.resumeHash = '';

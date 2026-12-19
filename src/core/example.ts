@@ -12,10 +12,10 @@ export const EXAMPLE_TODAY = '2026-12-18';
 const $ = (dollars: number) => Math.round(dollars * 100);
 
 const accounts: Account[] = [
-  { id: 'ex-chq', name: 'Chequing', kind: 'chequing', openingBalance: $(2140), balanceDate: '2026-12-17', last4: '4821' },
+  { id: 'ex-chq', name: 'Chequing', kind: 'chequing', openingBalance: $(2140), balanceDate: '2026-12-17' },
   { id: 'ex-hisa', name: 'Savings (HISA)', kind: 'savings', openingBalance: $(3000), balanceDate: '2026-12-17' },
   { id: 'ex-tfsa', name: 'TFSA', kind: 'savings', openingBalance: $(2100), balanceDate: '2026-12-17' },
-  { id: 'ex-visa', name: 'Visa', kind: 'credit', openingBalance: $(-612), balanceDate: '2026-12-17', last4: '9034' },
+  { id: 'ex-visa', name: 'Visa', kind: 'credit', openingBalance: $(-612), balanceDate: '2026-12-17' },
 ];
 
 const cat = (id: string, name: string, group: Category['group'], budget: number, dueDay?: number): Category =>

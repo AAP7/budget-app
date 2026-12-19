@@ -40,14 +40,19 @@ export async function createVault(pin: string, existing?: { key: CryptoKey; code
   return { key, code, vault };
 }
 
-// One PIN check at a time (across this tab), so parallel attempts cannot share one count.
+// One PIN check at a time, in this tab (queue) and across every open tab (Web Locks, where the
+// browser has them), so parallel attempts can never read the same count and share one try.
 let pinQueue: Promise<unknown> = Promise.resolve();
+function acrossTabs<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  return locks?.request ? (locks.request('budget-pin', fn) as Promise<T>) : fn();
+}
 
 /** Try the PIN. Counts failures; after MAX_PIN_TRIES the PIN is refused until the Recovery Kit is used.
  *  The attempt is counted *before* the (slow) check and only cleared on success, so closing or
  *  reloading the app mid-check, or firing several checks at once, cannot dodge the limit. */
 export function unlockWithPin(pin: string): Promise<{ key: CryptoKey; vault: VaultRecord }> {
-  const run = pinQueue.then(async () => {
+  const run = pinQueue.then(() => acrossTabs(async () => {
     const vault = await loadVault();
     if (!vault) throw new Error('Nothing to unlock on this device.');
     const failed = Number.isInteger(vault.failed) && vault.failed >= 0 ? vault.failed : MAX_PIN_TRIES;
@@ -58,7 +63,7 @@ export function unlockWithPin(pin: string): Promise<{ key: CryptoKey; vault: Vau
     vault.failed = 0;
     await saveVault(vault);
     return { key, vault };
-  });
+  }));
   pinQueue = run.catch(() => undefined);
   return run;
 }

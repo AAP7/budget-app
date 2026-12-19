@@ -154,7 +154,7 @@
       <div class="t-top">
         <div class="col">
           <b class="payee">{current.payee}</b>
-          <span class="small muted">{date(current.date, 'weekdayShort') + (acct ? ` · ${acct.name}${acct.last4 ? `\u00a0••${acct.last4}` : ''}` : '')}</span>
+          <span class="small muted">{date(current.date, 'weekdayShort') + (acct ? ` · ${acct.name}` : '')}</span>
         </div>
         <b class="display amt num">{money(current.amount, { cents: 'always' })}</b>
       </div>

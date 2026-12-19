@@ -16,6 +16,7 @@ export interface Account {
   openingBalance: Cents;
   balanceDate: ISODate;
   /** Last 4 digits shown in the UI, optional. */
+  /** @deprecated never written: card digits are not kept. */
   last4?: string;
   archived?: boolean;
 }

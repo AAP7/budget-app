@@ -7,6 +7,12 @@
   import { guessCategory } from '../../core/rules';
   import { activeCategories, resolveCategory, monthSummary, accountBalances } from '../../core/money';
   import { randomId } from '../../core/ids';
+  import { guardTyped } from '../../core/privacy';
+  import { loadPrivacyWords } from '../lib/privacyWords';
+
+  // Typed text is guarded too: no card/account/phone numbers, emails or the owner's words are saved.
+  let ownerWords: string[] = [];
+  loadPrivacyWords(store()).then((w) => (ownerWords = w)).catch(() => {});
 
   const q = router.current.query;
   let cents = $state(Math.max(0, parseInt(q.get('amount') ?? '0', 10) || 0));
@@ -84,15 +90,17 @@
     try {
       const id = randomId();
       const s = store();
+      const cleanPayee = guardTyped(payee, ownerWords);
+      const cleanNote = guardTyped(note, ownerWords);
       await s.put('txns', {
         id,
         date: txnDate,
         amount: kind === 'spent' ? -cents : cents,
-        payee: payee.trim() || (kind === 'spent' ? 'Spending' : 'Money in'),
+        payee: cleanPayee || (kind === 'spent' ? 'Spending' : 'Money in'),
         accountId,
         categoryId,
         reviewed: true,
-        ...(note.trim() ? { note: note.trim() } : {}),
+        ...(cleanNote ? { note: cleanNote } : {}),
       });
       const msg = kind === 'spent' && acct?.kind === 'credit' ? `Added. Put aside for your ${acct.name} bill.` : 'Added.';
       toast.show(msg, { label: 'Undo', run: () => s.remove('txns', id) });
@@ -168,7 +176,7 @@
       <label class="sr-only" for="acct">Account</label>
       <select id="acct" bind:value={accountId}>
         {#each accounts as a (a.id)}
-          <option value={a.id}>{a.name}{a.last4 ? ` ••${a.last4}` : ''}</option>
+          <option value={a.id}>{a.name}</option>
         {/each}
       </select>
       {#if editingNote}

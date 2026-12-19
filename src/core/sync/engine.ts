@@ -143,7 +143,7 @@ export interface SyncOptions {
   transport: Transport;
   key: CryptoKey;
   deviceId: string;
-  /** Optional friendly name ("Kiel's phone"), stored only inside the encrypted batch. */
+  /** Optional friendly name ("My phone"), stored only inside the encrypted batch. */
   deviceName?: string;
   localState: SyncLocalState;
   /** This device's own ops with local seq > sinceSeq, and the highest seq returned. */

@@ -31,8 +31,13 @@ jobs:
           node-version: 22
           package-manager-cache: false
 
+      # Exact versions from package-lock.json; no package install scripts may run.
       - name: Install exact dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      # Fail the build if any dependency has a known high or critical security problem.
+      - name: Check dependencies for known vulnerabilities
+        run: npm audit --audit-level=high
 
       - name: Run tests
         run: npm test

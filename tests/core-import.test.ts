@@ -93,13 +93,15 @@ describe('guessMapping + csvToRows', () => {
   it('single amount column', () => {
     const t = parseCSV('Transaction Date,Description,Amount,Account\n12/17/2026,TIM HORTONS #12,-6.85,Visa\n12/16/2026,PAYROLL,"2,380.00",Chq');
     const m = guessMapping(t[0]);
-    expect(m).toMatchObject({ date: 0, payee: 1, amount: 2, account: 3, hasHeader: true });
+    expect(m).toMatchObject({ date: 0, payee: 1, amount: 2, hasHeader: true });
+    expect(m.account).toBeUndefined(); // account / card columns are never read
     const r = csvToRows(t, m);
     expect(r.errors).toEqual([]);
     expect(r.rows).toEqual([
-      { date: '2026-12-17', amount: -685, payee: 'TIM HORTONS #12', account: 'Visa' },
-      { date: '2026-12-16', amount: 238000, payee: 'PAYROLL', account: 'Chq' },
+      { date: '2026-12-17', amount: -685, payee: 'Tim Hortons' },
+      { date: '2026-12-16', amount: 238000, payee: 'Payroll' },
     ]);
+    expect(r.removed.columns).toEqual(['account numbers']);
   });
 
   it('debit + credit columns, DD/MM dates, bad rows reported', () => {
@@ -140,14 +142,14 @@ DATA:OFXSGML
 <STMTTRN><DTPOSTED>bad<TRNAMT>1<FITID>x</STMTTRN>
 </BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
     expect(parseOFX(sgml)).toEqual([
-      { date: '2026-12-17', amount: -8640, payee: 'LOBLAWS & CO', memo: 'Store 12', fitId: '9001' },
-      { date: '2026-12-15', amount: 238000, payee: 'PAYROLL', fitId: '9002' },
+      { date: '2026-12-17', amount: -8640, payee: 'Loblaws & Co Store 12' },
+      { date: '2026-12-15', amount: 238000, payee: 'Payroll' },
     ]);
   });
 
   it('XML (OFX 2.x)', () => {
     const xml = `<?xml version="1.0"?><OFX><STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20261217</DTPOSTED><TRNAMT>-6.85</TRNAMT><FITID>A1</FITID><NAME>TIM HORTONS</NAME></STMTTRN></OFX>`;
-    expect(parseOFX(xml)).toEqual([{ date: '2026-12-17', amount: -685, payee: 'TIM HORTONS', fitId: 'A1' }]);
+    expect(parseOFX(xml)).toEqual([{ date: '2026-12-17', amount: -685, payee: 'Tim Hortons' }]);
   });
 });
 
@@ -158,7 +160,7 @@ describe('toTxns + planImport', () => {
     { date: '2026-12-17', amount: -8640, payee: 'Loblaws' },
   ];
 
-  it('import keys: deterministic, k counts identical rows, FITID keys by account', async () => {
+  it('import keys: deterministic, k counts identical rows, keyed by account', async () => {
     const a = await toTxns(rows, 'visa');
     const b = await toTxns(rows, 'visa');
     expect(a.map((t) => t.importKey)).toEqual(b.map((t) => t.importKey));
@@ -166,10 +168,7 @@ describe('toTxns + planImport', () => {
     expect(a.every((t) => t.reviewed === false && t.categoryId === null)).toBe(true);
     const c = await toTxns(rows, 'chq');
     expect(c[0].importKey).not.toBe(a[0].importKey);
-    const f1 = await toTxns([{ date: '2026-12-17', amount: -1, payee: 'x', fitId: 'F' }], 'visa');
-    const f2 = await toTxns([{ date: '2026-12-18', amount: -2, payee: 'y', fitId: 'F' }], 'visa');
-    expect(f1[0].importKey).toBe(f2[0].importKey);
-    expect(f1[0].importKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(a[0].importKey).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('re-import skips duplicates; manual entry merges; fresh rows get a guess', async () => {
