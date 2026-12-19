@@ -19,7 +19,7 @@
       {t.label}{#if t.name === 'review' && toReview > 0}<span class="sr-only">, {toReview} to check</span>{/if}
     </a>
   {/each}
-  <span class="center"><a href={href('/add')} class="add" aria-label="Add a transaction"><Icon name="plus" size={24} weight={2.4} /></a></span>
+  <span class="center"><a href={href('/afford')} class="add" aria-label="Can I afford it? Check or add a purchase"><Icon name="plus" size={24} weight={2.4} /></a></span>
   {#each tabs.slice(2) as t}
     <a href={href(t.path)} aria-current={router.current.name === t.name ? 'page' : undefined} class="tab">
       <span class="ico"><Icon name={t.icon} size={22} /></span>{t.label}

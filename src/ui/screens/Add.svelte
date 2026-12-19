@@ -9,6 +9,7 @@
   import { randomId } from '../../core/ids';
   import { guardTyped } from '../../core/privacy';
   import { loadPrivacyWords } from '../lib/privacyWords';
+  import { defaultSpendAccount, recentPayees as recentPayeesOf } from '../../core/quicklog';
 
   // Typed text is guarded too: no card/account/phone numbers, emails or the owner's words are saved.
   let ownerWords: string[] = [];
@@ -31,30 +32,13 @@
   const accounts = $derived(accountBalances(app.state).map((a) => a.account));
   let accountId = $state('');
   $effect(() => {
-    if (!accountId || !app.state.accounts[accountId]) {
-      // Default: the account used most recently for spending, else the first.
-      const recent = Object.values(app.state.txns).filter((t) => t.amount < 0).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
-      accountId = (recent && app.state.accounts[recent.accountId] ? recent.accountId : accounts[0]?.id) ?? '';
-    }
+    // Default: the account used most recently for spending, else the first.
+    if (!accountId || !app.state.accounts[accountId]) accountId = defaultSpendAccount(app.state) ?? '';
   });
   const acct = $derived(app.state.accounts[accountId]);
 
   // Recent payees, most recent first, for this direction of money.
-  const recentPayees = $derived.by(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    const list = Object.values(app.state.txns)
-      .filter((t) => (kind === 'spent' ? t.amount < 0 : t.amount > 0) && t.payee)
-      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-    for (const t of list) {
-      const k = t.payee.trim().toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(t.payee.trim());
-      if (out.length >= 4) break;
-    }
-    return out;
-  });
+  const recentPayees = $derived(recentPayeesOf(app.state, kind));
 
   const guess = $derived(payee.trim() ? guessCategory(app.state, payee) : null);
   $effect(() => {
@@ -117,10 +101,7 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') go('/'); }} />
 
-<div class="backdrop">
-  <!-- The dimmed strip above the sheet closes it, like any phone sheet. -->
-  <a href={href('/')} class="scrim-close" aria-label="Close" tabindex="-1"></a>
-  <div class="sheet">
+<div class="sheet">
     <div class="top">
       <a href={href('/')} class="cancel">Cancel</a>
       <h1 class="title">New transaction</h1>
@@ -205,15 +186,12 @@
       <p class="error small">Add an account in Settings first.</p>
     {/if}
     <div class="after num" aria-live="polite">{afterText}</div>
-  </div>
 </div>
 
 <style>
-  .backdrop { background: var(--scrim); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
-  .scrim-close { display: block; flex: none; height: calc(64px + env(safe-area-inset-top)); }
   .sheet {
-    background: var(--bg); border-radius: 22px 22px 0 0; padding: 8px 16px calc(20px + env(safe-area-inset-bottom));
-    display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 64px - env(safe-area-inset-top));
+    background: var(--bg); padding: calc(8px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 12px; min-height: 100vh; min-height: 100dvh;
   }
   .top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 44px; }
   .title { margin: 0; font-size: 17px; font-weight: 600; text-align: center; }
