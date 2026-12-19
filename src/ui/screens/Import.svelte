@@ -12,6 +12,7 @@
     removedText, cleanStoredTxns,
     type CsvMapping, type ImportRow, type ImportPlan, type DateFormat, type RemovedSummary,
   } from '../../core/import';
+  import { parseLedgerBackup, planLedgerImport, commitLedgerImport, type LedgerData, type LedgerPlan } from '../../core/ledger';
 
   const accounts = $derived(accountBalances(app.state).map((a) => a.account));
   let accountId = $state('');
@@ -43,7 +44,7 @@
   /** Raw OFX text, kept in memory only while this screen is open, to re-clean if the words change. */
   let ofxText = '';
   let ofxRemoved = $state.raw<RemovedSummary | null>(null);
-  let kind = $state<'csv' | 'ofx' | null>(null);
+  let kind = $state<'csv' | 'ofx' | 'ledger' | null>(null);
   let table = $state.raw<string[][]>([]);
   let mapping = $state<CsvMapping | null>(null);
   /** The columns came from the mapping saved for this bank's file layout. */
@@ -76,6 +77,91 @@
   }
   const amountMode = $derived(mapping && mapping.debit !== undefined && mapping.credit !== undefined ? 'split' : 'single');
 
+  // ---- Bring over from Ledger (its "Download backup" file). Read in memory only.
+  let ledger = $state.raw<LedgerData | null>(null);
+  let lp = $state.raw<LedgerPlan | null>(null);
+  let inc = $state({ categories: true, rules: true, goals: true, transactions: false, pay: false, budgets: false });
+  let accountMap = $state<Record<string, string>>({});
+  let staysOpen = $state(false);
+  let planSeq = 0;
+  $effect(() => {
+    if (!ledger) return;
+    const o = {
+      today: app.today,
+      ownerWords,
+      categories: inc.categories,
+      rules: inc.rules,
+      goals: inc.goals,
+      transactions: inc.transactions,
+      pay: inc.pay,
+      useLedgerBudgets: inc.categories && inc.budgets,
+      accountMap: { ...accountMap },
+    };
+    const data = ledger;
+    const state = app.state;
+    const seq = ++planSeq;
+    planLedgerImport(state, data, o)
+      .then((p) => { if (seq === planSeq) lp = p; })
+      .catch(() => { if (seq === planSeq) error = "Couldn't read that Ledger backup."; });
+  });
+
+  const monthYear = (d: string | null) => (d ? date(d.slice(0, 7), 'monthYear') : '');
+  const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+  const payLabel = $derived.by(() => {
+    const p = lp?.pay;
+    if (!p) return '';
+    if (p.schedule.kind === 'weekly') return `${money(p.paycheck)} every week`;
+    if (p.schedule.kind === 'biweekly') return `${money(p.paycheck)} every 2 weeks`;
+    if (p.schedule.kind === 'monthlyDays' && p.schedule.days.length === 1) return `${money(p.paycheck)} once a month`;
+    return `${money(p.monthlyPay)} a month, twice a month`;
+  });
+  const hasPay = $derived(!!app.state.plan.schedule || app.state.plan.monthlyPay > 0);
+  const ledgerEmpty = $derived(
+    !!lp &&
+      !(inc.categories && (lp.categories.create.length || (inc.budgets && lp.categories.differ.length))) &&
+      !(inc.rules && lp.rules.create.length) &&
+      !(inc.goals && (lp.goals.create.length || lp.goals.borrowed.length)) &&
+      !(inc.transactions && (lp.txns.plan.fresh.length || lp.txns.plan.matched.length)) &&
+      !(inc.pay && lp.pay),
+  );
+
+  function openLedger(data: LedgerData) {
+    ledger = data;
+    lp = null;
+    accountMap = {};
+    staysOpen = false;
+    // Pay comes over unless you already set a pay schedule here.
+    inc = { categories: true, rules: true, goals: true, transactions: false, pay: !hasPay, budgets: false };
+    kind = 'ledger';
+  }
+
+  function showWhy() {
+    staysOpen = true;
+    queueMicrotask(() => document.getElementById('stays')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+  }
+
+  async function bringOver() {
+    if (!lp) return;
+    busy = true;
+    error = '';
+    try {
+      const res = await commitLedgerImport(store(), lp);
+      if (res.txns || res.matched) {
+        const newest = lp.txns.to ?? app.today;
+        await setImportInfo({ date: newest, added: res.txns, duplicates: lp.txns.plan.duplicates.length, matched: res.matched });
+      }
+      toast.show('Brought over from Ledger.');
+      const toReview = res.txns > 0 && lp.txns.plan.fresh.some((t) => !t.reviewed);
+      ledger = null;
+      lp = null;
+      go(toReview ? '/review' : '/');
+    } catch {
+      error = "Couldn't bring it over. Try again; anything already saved won't be added twice.";
+    } finally {
+      busy = false;
+    }
+  }
+
   async function pick(e: Event) {
     const f = (e.target as HTMLInputElement).files?.[0];
     error = '';
@@ -84,6 +170,8 @@
     fileRead = false;
     ofxText = '';
     table = [];
+    ledger = null;
+    lp = null;
     if (!f) return;
     if (f.size > 20 * 1024 * 1024) { error = 'That file is too big for a bank export.'; return; }
     // The file name is never shown or kept: bank file names can hold account numbers.
@@ -92,7 +180,12 @@
     (e.target as HTMLInputElement).value = '';
     fileRead = true;
     try {
-      if (isOfxName || /<OFX>|OFXHEADER/i.test(text.slice(0, 2000))) {
+      if (/\.json$/i.test(f.name) || /^\uFEFF?\s*[{[]/.test(text.slice(0, 200))) {
+        // A JSON file: a Ledger backup, recognised by what's inside.
+        const r = parseLedgerBackup(text);
+        if (r.ok) openLedger(r.data);
+        else error = r.error;
+      } else if (isOfxName || /<OFX>|OFXHEADER/i.test(text.slice(0, 2000))) {
         ofxText = text;
         parseOfx();
         kind = 'ofx';
@@ -171,15 +264,19 @@
   <p class="small muted2">Only the date, the amount and a cleaned description are kept. Card and account numbers, balances, names in e-transfers, emails, phone numbers and reference codes are taken out before anything is saved.</p>
 
   <section class="card stack">
-    <label class="field"><span>Which account is this file from?</span>
-      <select class="input" bind:value={accountId} onchange={() => (plan = null)}>
-        {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-      </select>
-    </label>
+    {#if kind !== 'ledger'}
+      <label class="field"><span>Which account is this file from?</span>
+        <select class="input" bind:value={accountId} onchange={() => (plan = null)}>
+          {#each accounts as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
     <label class="field"><span>Bank file</span>
-      <input type="file" accept=".csv,.ofx,.qfx,text/csv,application/x-ofx" onchange={pick} class="file" />
+      <input type="file" accept=".csv,.ofx,.qfx,.json,text/csv,application/x-ofx,application/json" onchange={pick} class="file" />
     </label>
-    {#if fileRead && kind}<p class="xs muted">File read · {rows.length} {rows.length === 1 ? 'row' : 'rows'}</p>{/if}
+    {#if fileRead && kind === 'ledger'}<p class="xs muted">Ledger backup read</p>
+    {:else if fileRead && kind}<p class="xs muted">File read · {rows.length} {rows.length === 1 ? 'row' : 'rows'}</p>
+    {:else}<p class="xs muted">Moving from Ledger? Choose its backup file.</p>{/if}
   </section>
 
   <section class="card stack" aria-label="Words to always remove">
@@ -255,6 +352,74 @@
     </section>
   {/if}
 
+  {#if kind === 'ledger' && !lp && !error}<p class="small muted" role="status">Reading the backup…</p>{/if}
+  {#if kind === 'ledger' && lp}
+    {@const L = lp}
+    <section class="card stack" aria-label="Bring over from Ledger">
+      <div class="stack0">
+        <h2 class="h2">Bring over from Ledger</h2>
+        <p class="xs muted">Read on this phone only. Nothing is uploaded.</p>
+      </div>
+      <div class="opts">
+        {#if L.categories.lines.length}
+          <label class="check"><input type="checkbox" bind:checked={inc.categories} />
+            <span>{plural(L.categories.lines.length, 'category', 'categories')} with budgets{#if L.categories.kept}{' '}<span class="muted">({L.categories.kept} already here, kept)</span>{/if}</span>
+          </label>
+          {#if L.categories.differ.length}
+            <label class="check sub"><input type="checkbox" bind:checked={inc.budgets} disabled={!inc.categories} />
+              <span>Use Ledger's budgets where they differ ({L.categories.differ.length})</span>
+            </label>
+          {/if}
+        {/if}
+        {#if L.rules.create.length || L.rules.dropped.length}
+          <div class="check">
+            <input id="lg-rules" type="checkbox" bind:checked={inc.rules} />
+            <span><label for="lg-rules">{plural(L.rules.create.length, 'rule')}</label>{#if L.rules.dropped.length}{' '}<span class="muted">({L.rules.dropped.length} can't come across: <button type="button" class="inline-link" onclick={showWhy}>why</button>)</span>{/if}</span>
+          </div>
+        {/if}
+        {#if L.goals.create.length || L.goals.borrowed.length}
+          <label class="check"><input type="checkbox" bind:checked={inc.goals} />
+            <span>{plural(L.goals.create.length, 'goal')}{#if L.goals.borrowed.length}{' '}<span class="muted">and {plural(L.goals.borrowed.length, 'pay-back')}</span>{/if}
+              <span class="xs muted block">Starting amounts come from Ledger. Check them in Savings.</span></span>
+          </label>
+        {/if}
+        {#if L.pay}
+          <label class="check"><input type="checkbox" bind:checked={inc.pay} />
+            <span>Pay: {payLabel}{#if inc.pay && hasPay}<span class="xs muted block">Replaces the pay you set here.</span>{/if}</span>
+          </label>
+        {/if}
+        {#if L.txns.count}
+          <label class="check"><input type="checkbox" bind:checked={inc.transactions} />
+            <span>Past transactions
+              <span class="xs muted block">{plural(L.txns.count, 'transaction')} from {plural(L.txns.accounts, 'account')}, {monthYear(L.txns.from)}{L.txns.from?.slice(0, 7) !== L.txns.to?.slice(0, 7) ? `–${monthYear(L.txns.to)}` : ''} ({L.txns.plan.fresh.length.toLocaleString()} new)</span></span>
+          </label>
+          {#if inc.transactions}
+            <div class="from-list">
+              {#each L.accounts.lines.filter((a) => a.txns) as a (a.key)}
+                <label class="from"><span class="from-name">{a.name}</span><span class="muted" aria-hidden="true">→</span>
+                  <select class="input" aria-label="Account for {a.name}" value={a.target} onchange={(e) => (accountMap = { ...accountMap, [a.key]: e.currentTarget.value })}>
+                    {#each accounts as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
+                    <option value="new">New account</option>
+                  </select>
+                </label>
+              {/each}
+              <p class="xs muted">Descriptions are cleaned the same way as a bank file, so importing the same rows later adds nothing.</p>
+            </div>
+          {/if}
+        {/if}
+      </div>
+      <p class="xs muted">Card digits, file names and Ledger's account ids are never read.</p>
+      <details class="stays" id="stays" bind:open={staysOpen}>
+        <summary class="small">What stays behind</summary>
+        <ul>
+          {#each L.staysBehind as x, i (i)}<li class="small"><span>{x.what}</span><span class="muted">: {x.why}</span></li>{/each}
+        </ul>
+      </details>
+    </section>
+    <p class="error" role="alert">{error}</p>
+    <button type="button" class="btn blue lg" disabled={busy || ledgerEmpty} onclick={bringOver}>{busy ? 'Bringing it over…' : 'Bring over'}</button>
+  {/if}
+
   {#if rows.length}
     <section class="card preview" aria-label="Preview">
       <h2 class="h2">Preview</h2>
@@ -275,7 +440,7 @@
     </section>
   {/if}
 
-  <p class="error" role="alert">{error}</p>
+  {#if kind !== 'ledger' || !lp}<p class="error" role="alert">{error}</p>{/if}
 
   {#if plan}
     <section class="card summary" aria-live="polite">
@@ -302,6 +467,22 @@
   .p-payee { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .removed { padding: 8px 0; }
   .row-end { display: flex; gap: 10px; align-items: center; justify-content: flex-end; }
+  .stack0 { display: flex; flex-direction: column; gap: 2px; }
+  .opts { display: flex; flex-direction: column; }
+  .opts .check { align-items: flex-start; padding: 12px 0; min-height: 0; border-top: 1px solid var(--line2); line-height: 1.35; }
+  .opts .check:first-child { border-top: 0; padding-top: 2px; }
+  .opts .check input { flex: none; margin: 0; }
+  .opts .check.sub { border-top: 0; padding-top: 0; padding-left: 30px; }
+  .block { display: block; margin-top: 2px; }
+  .inline-link { border: 0; background: none; padding: 0; color: var(--blue); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+  .from-list { display: flex; flex-direction: column; gap: 8px; padding: 0 0 12px 30px; }
+  .from { display: grid; grid-template-columns: minmax(0, 0.8fr) auto minmax(0, 1.6fr); gap: 8px; align-items: center; font-size: 14px; }
+  .from-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stays summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; list-style: none; color: var(--muted2); font-weight: 600; }
+  .stays summary::-webkit-details-marker { display: none; }
+  .stays summary::after { content: '▾'; margin-left: 6px; color: var(--muted); font-weight: 400; }
+  .stays[open] summary::after { content: '▴'; }
+  .stays ul { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 6px; }
   .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
   .s { display: flex; flex-direction: column; gap: 2px; }
   .s b { font-family: var(--display); font-size: 24px; }
