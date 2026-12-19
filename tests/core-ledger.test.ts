@@ -470,3 +470,150 @@ describe('onboarding pre-fill', () => {
     store.close();
   });
 });
+
+describe('your own setup is never overwritten', () => {
+  type Row = Record<string, unknown>;
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+
+  /** A budget someone already set up by hand, with names that clash with the Ledger file. */
+  async function mySetup() {
+    const store = await openStore({ dbName: dbName() });
+    await store.batch(async () => {
+      await store.put('categories', { id: 'gro', name: 'Groceries', group: 'everyday', monthlyBudget: 30000 });
+      await store.put('categories', { id: 'rent', name: 'rent', group: 'bills', monthlyBudget: 140000, dueDay: 3 });
+      await store.put('categories', { id: 'bills', name: 'Bills', group: 'bills', monthlyBudget: 9900, dueDay: 20 });
+      // Same name as a Ledger everyday category, but this person keeps it under bills.
+      await store.put('categories', { id: 'tr', name: 'Transport', group: 'bills', monthlyBudget: 8000, dueDay: 5 });
+      await store.put('categories', { id: 'pet', name: 'Pet food', group: 'everyday', monthlyBudget: 6000 });
+      await store.put('categories', { id: 'paycat', name: 'Pay', group: 'income', monthlyBudget: 0 });
+      // Their own rule for a text Ledger also has, pointing somewhere else.
+      await store.put('rules', { id: 'r1', match: 'freshco', categoryId: 'pet' });
+      await store.put('rules', { id: 'r2', match: 'Shell', categoryId: 'tr' });
+      await store.put('goals', { id: 'ef', name: 'Emergency Fund', target: 800000, saved: 250000, targetMonth: '2028-06', monthly: 10000 });
+      await store.put('goals', { id: 'trip', name: 'Trip', target: 300000, saved: 42000, targetMonth: '2027-08', monthly: 25000, borrowed: { amount: 5000, monthly: 1000, reason: 'Tires', start: '2026-11' } });
+      await store.put('accounts', { id: 'chq', name: 'Everyday chequing', kind: 'chequing', openingBalance: 100000, balanceDate: '2026-11-01', last4: '' });
+      await store.put('accounts', { id: 'visa', name: 'Visa', kind: 'credit', openingBalance: -50000, balanceDate: '2026-11-01' });
+      await store.put('txns', { id: 'mine1', date: '2026-12-01', amount: -150000, payee: 'Maple property', accountId: 'chq', categoryId: 'rent', reviewed: true, note: 'December' });
+      await store.put('txns', { id: 'mine2', date: '2026-12-14', amount: -2500, payee: 'Coffee', accountId: 'chq', categoryId: 'gro', reviewed: false });
+      await store.setPlan({ monthlyPay: 433333, schedule: { kind: 'biweekly', anchor: '2026-12-19' }, paycheck: 200000 });
+      await store.setSettings({ onboarded: true, currency: 'CAD' });
+    });
+    return store;
+  }
+
+  const ALL = { categories: true, rules: true, goals: true, paybacks: true, transactions: true, useLedgerBudgets: true } as const;
+
+  /**
+   * Every row and field from `before` is still there with the same value. Allowed: Ledger budgets on
+   * the listed categories, an import key on a txn that had none, a pay-back on a goal that had none.
+   */
+  function expectKept(before: ReturnType<typeof clone<import('../src/core/types').State>>, after: import('../src/core/types').State, budgetIds: string[]) {
+    for (const entity of ['categories', 'rules', 'goals', 'accounts', 'txns'] as const) {
+      for (const [id, was] of Object.entries(before[entity]) as [string, Row][]) {
+        const now = (after[entity] as unknown as Record<string, Row>)[id];
+        expect(now, `${entity}.${id} still there`).toBeDefined();
+        for (const [f, v] of Object.entries(was)) {
+          if (entity === 'categories' && f === 'monthlyBudget' && budgetIds.includes(id)) continue;
+          expect(now[f], `${entity}.${id}.${f}`).toEqual(v);
+        }
+        for (const f of Object.keys(now)) {
+          if (f in was) continue;
+          const ok = (entity === 'txns' && f === 'importKey') || (entity === 'goals' && f === 'borrowed');
+          expect(ok, `${entity}.${id} gained ${f}`).toBe(true);
+        }
+      }
+    }
+    expect(after.settings).toEqual(before.settings);
+  }
+
+  it('with every option on, none of your categories, rules, goals, accounts, transactions or settings change', async () => {
+    const store = await mySetup();
+    const before = clone(store.state());
+    // Pay stays off when you already set pay, as on the Import screen.
+    const p = await planLedgerImport(store.state(), parse(), opts({ ...ALL, pay: false }));
+    expect(p.categories.differ.map((d) => d.id).sort()).toEqual(['bills', 'gro', 'rent']);
+    const r = await commitLedgerImport(store, p);
+    expect(r.categories + r.rules + r.txns).toBeGreaterThan(0); // it really brought things over
+    const after = store.state();
+    expectKept(before, after, p.categories.differ.map((d) => d.id));
+    // The only budget change is "Use Ledger's budgets where they differ", and only on those.
+    expect(after.categories.gro.monthlyBudget).toBe(45000);
+    expect(after.categories.tr).toEqual(before.categories.tr); // group stays bills, budget stays
+    expect(after.categories.pet).toEqual(before.categories.pet);
+    // Your rule still sends freshco to Pet food; no second freshco rule.
+    expect(Object.values(after.rules).filter((x) => x.match.toLowerCase() === 'freshco')).toEqual([before.rules.r1]);
+    expect(Object.values(after.rules).filter((x) => x.match.toLowerCase() === 'shell')).toEqual([before.rules.r2]);
+    // Your goal keeps its saved amount, target and month; your pay-back on Trip is not replaced.
+    expect(after.goals.ef).toMatchObject({ saved: 250000, target: 800000, targetMonth: '2028-06', monthly: 10000 });
+    expect(after.goals.trip).toEqual(before.goals.trip);
+    expect(Object.values(after.goals).filter((g) => g.name.toLowerCase() === 'emergency fund')).toHaveLength(1);
+    // Your accounts keep their balances; your typed txn only gains an import key.
+    expect(after.accounts).toMatchObject(before.accounts);
+    expect(Object.keys(after.accounts).sort()).toEqual(['chq', 'visa']);
+    expect(after.txns.mine1).toMatchObject(before.txns.mine1);
+    expect(after.plan).toEqual(before.plan);
+    store.close();
+  });
+
+  it('without the budgets toggle, not even budgets change', async () => {
+    const store = await mySetup();
+    const before = clone(store.state());
+    await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), opts({ ...ALL, useLedgerBudgets: false, pay: false })));
+    expectKept(before, store.state(), []);
+    store.close();
+  });
+
+  it('a pay-back only goes onto your goal when it has none, and nothing else on it changes', async () => {
+    const store = await mySetup();
+    const before = clone(store.state());
+    await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), opts({ ...ALL, pay: false })));
+    const ef = store.state().goals.ef;
+    expect(ef.borrowed).toMatchObject({ amount: 90000, reason: 'Car repair' });
+    const { borrowed: _b, ...rest } = ef;
+    expect(rest).toEqual(before.goals.ef);
+    store.close();
+  });
+
+  it('your pay is only replaced when you choose it, and then nothing else changes', async () => {
+    const store = await mySetup();
+    const before = clone(store.state());
+    await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), opts({ ...ALL, useLedgerBudgets: false })));
+    expect(store.state().plan).toEqual(before.plan); // pay option left at its default (off)
+    await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), opts({ ...ALL, useLedgerBudgets: false, pay: true })));
+    expect(store.state().plan).toMatchObject({ schedule: { kind: 'biweekly', anchor: '2026-12-26' }, paycheck: 165000 });
+    expectKept(before, store.state(), []);
+    store.close();
+  });
+
+  it('nothing is deleted, and committing twice (or planning again) is a no-op', async () => {
+    const store = await mySetup();
+    const o = opts({ ...ALL, pay: true });
+    const p = await planLedgerImport(store.state(), parse(), o);
+    await commitLedgerImport(store, p);
+    const snap = JSON.stringify(store.state());
+    const ops = store.opCount();
+    const zero = { categories: 0, budgets: 0, rules: 0, goals: 0, accounts: 0, txns: 0, matched: 0, pay: false };
+    expect(await commitLedgerImport(store, p)).toEqual(zero);
+    expect(await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), o))).toEqual(zero);
+    expect(JSON.stringify(store.state())).toBe(snap);
+    expect(store.opCount()).toBe(ops);
+    // No op the import wrote deletes anything.
+    expect((await store.exportAll()).some((op) => op.value.deleted === true)).toBe(false);
+    store.close();
+  });
+
+  it('your setup survives closing and reopening after the import', async () => {
+    const name = dbName();
+    const store = await openStore({ dbName: name });
+    await store.put('categories', { id: 'gro', name: 'Groceries', group: 'everyday', monthlyBudget: 30000 });
+    await store.put('goals', { id: 'ef', name: 'Emergency fund', target: 800000, saved: 250000, targetMonth: '2028-06', monthly: 10000 });
+    await commitLedgerImport(store, await planLedgerImport(store.state(), parse(), opts({ ...ALL, useLedgerBudgets: false })));
+    const snap = JSON.stringify(store.state());
+    store.close();
+    const again = await openStore({ dbName: name });
+    expect(JSON.stringify(again.state())).toBe(snap);
+    expect(again.state().categories.gro.monthlyBudget).toBe(30000);
+    expect(again.state().goals.ef.saved).toBe(250000);
+    again.close();
+  });
+});
