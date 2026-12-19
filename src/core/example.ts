@@ -34,7 +34,7 @@ const categories: Category[] = [
   cat('ex-shopping', 'Shopping', 'everyday', 150),
   cat('ex-health', 'Health', 'everyday', 90),
   cat('ex-fun', 'Fun', 'everyday', 500),
-  cat('ex-pay', 'Paycheque', 'income', 0),
+  cat('ex-pay', 'Paycheck', 'income', 0),
   cat('ex-tosavings', 'To savings', 'savings', 0),
   cat('ex-transfer', 'Transfers', 'transfer', 0),
 ];
