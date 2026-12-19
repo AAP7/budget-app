@@ -1,10 +1,14 @@
 <script lang="ts">
   // Money keypad: digits fill cents from the right (6, 8, 5 → $6.85).
+  import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  let { cents = $bindable(0), maxDigits = 9 }: { cents?: number; maxDigits?: number } = $props();
+  // replaceFirst: the first digit starts a new amount (editing a saved one); delete still trims it.
+  let { cents = $bindable(0), maxDigits = 9, replaceFirst = false }: { cents?: number; maxDigits?: number; replaceFirst?: boolean } = $props();
+  let fresh = untrack(() => replaceFirst);
 
   function press(k: string) {
-    let d = cents > 0 ? String(cents) : '';
+    let d = cents > 0 && !(fresh && k !== 'del') ? String(cents) : '';
+    fresh = false;
     if (k === 'del') d = d.slice(0, -1);
     else d = (d + k).replace(/^0+/, '');
     if (d.length > maxDigits) return;

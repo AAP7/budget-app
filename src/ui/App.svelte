@@ -39,6 +39,7 @@
       {#if name === 'home' || name === 'lock' || name === 'onboarding'}<Home />
       {:else if name === 'review'}<Review />
       {:else if name === 'add'}<Add />
+      {:else if name === 'txn'}{#key router.current.param}<Add />{/key}
       {:else if name === 'afford'}<Afford />
       {:else if name === 'budget'}<Budget />
       {:else if name === 'receipt'}<Receipt />
