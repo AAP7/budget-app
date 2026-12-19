@@ -123,7 +123,8 @@ const FIELDS: Record<Entity, Record<string, Check>> = {
     saved: num,
     targetMonth: yearMonth,
     monthly: num,
-    borrowed: (v) => plainObject(v) && num(v.amount) && num(v.monthly) && str(v.reason),
+    borrowed: (v) =>
+      plainObject(v) && num(v.amount) && num(v.monthly) && str(v.reason) && (v.start === undefined || yearMonth(v.start)),
     archived: bool,
   },
   rules: { match: str, categoryId: str },
@@ -424,7 +425,14 @@ export async function openStore(opts: OpenStoreOptions = {}): Promise<Store> {
     async applyRemote(list) {
       const fresh = load(list);
       if (!fresh.length) return;
-      await db.addOps(fresh.map((op) => ({ op, own: op.device === deviceId })));
+      try {
+        await db.addOps(fresh.map((op) => ({ op, own: op.device === deviceId })));
+      } catch (e) {
+        // Nothing was stored: forget these ops again so a retry applies them instead of
+        // skipping them as already seen (and sync never downloading them again).
+        for (const op of fresh) seen.delete(opKey(op));
+        throw e;
+      }
       integrate(fresh);
     },
     exportAll: async () => ops.slice(),

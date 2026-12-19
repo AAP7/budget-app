@@ -1,0 +1,3 @@
+# Same line endings (LF) on every system, so Windows checkouts match CI and the tests that read files.
+* text=auto eol=lf
+*.png binary

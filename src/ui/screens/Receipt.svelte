@@ -1,6 +1,6 @@
 <script lang="ts">
   import TopBar from '../components/TopBar.svelte';
-  import { app, store } from '../app.svelte';
+  import { app, store } from '../session.svelte';
   import { router, go, href } from '../router.svelte';
   import { toast } from '../toast.svelte';
   import { dollars, date } from '../lib/fmt';

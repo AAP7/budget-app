@@ -76,8 +76,12 @@ export interface Goal {
   targetMonth: YearMonth;
   /** Money planned for this goal each month. */
   monthly: Cents;
-  /** Money borrowed out of this goal that is being paid back. */
-  borrowed?: { amount: Cents; monthly: Cents; reason: string };
+  /**
+   * Money borrowed out of this goal that is being paid back. `amount` is what was owed at the
+   * start of `start`, the first pay-back month; each month from then on pays back `monthly`
+   * (see money.ts `borrowedLeft`). Records without `start` (older versions) never count down.
+   */
+  borrowed?: { amount: Cents; monthly: Cents; reason: string; start?: YearMonth };
   archived?: boolean;
 }
 

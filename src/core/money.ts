@@ -54,12 +54,64 @@ const roundTo = (v: number, step: number) => (Math.sign(v) * Math.round(Math.abs
 export const billsPlannedOf = (s: State) => sum(activeCategories(s, 'bills').map((c) => c.monthlyBudget));
 export const everydayBudgetOf = (s: State) => sum(activeCategories(s, 'everyday').map((c) => c.monthlyBudget));
 export const activeGoals = (s: State) => Object.values(s.goals).filter((g) => !g.archived);
-/** Monthly pay-back into a goal; 0 once nothing is left to pay back. */
-export const paybackOf = (g: Goal): Cents => (g.borrowed && cents(g.borrowed.amount) > 0 ? cents(g.borrowed.monthly) : 0);
+/**
+ * Pay-back still owed at the start of `month`: every month from `borrowed.start` up to (not
+ * including) `month` counts as paid. Without `month`, or for an older record without `start`,
+ * the stored amount is returned unchanged.
+ */
+export function borrowedLeft(b: Goal['borrowed'], month?: YearMonth): Cents {
+  if (!b) return 0;
+  const amount = Math.max(0, cents(b.amount));
+  if (!b.start || !month) return amount;
+  const paidMonths = Math.max(0, diffMonths(b.start, month));
+  return Math.max(0, amount - Math.max(0, cents(b.monthly)) * paidMonths);
+}
+
+/** Monthly pay-back into a goal in `month`; 0 before it starts and once nothing is left to pay back. */
+export function paybackOf(g: Goal, month?: YearMonth): Cents {
+  const b = g.borrowed;
+  if (!b) return 0;
+  const left = borrowedLeft(b, month);
+  if (left <= 0) return 0;
+  if (!b.start || !month) return cents(b.monthly);
+  if (month < b.start) return 0;
+  // The last month only pays what is left.
+  return Math.min(cents(b.monthly), left);
+}
 /** Money going into a goal each month: its own monthly amount plus any pay-back. */
-export const contributionOf = (g: Goal): Cents => cents(g.monthly) + paybackOf(g);
+export const contributionOf = (g: Goal, month?: YearMonth): Cents => cents(g.monthly) + paybackOf(g, month);
 /** Goal contributions + borrowed pay-backs per month. */
-export const savingsPlannedOf = (s: State) => sum(activeGoals(s).map(contributionOf));
+export const savingsPlannedOf = (s: State, month?: YearMonth) => sum(activeGoals(s).map((g) => contributionOf(g, month)));
+
+export interface BorrowPlan {
+  /** The goal's new `borrowed` record, without `reason`. */
+  borrowed: { amount: Cents; monthly: Cents; start: YearMonth };
+  /** Month of the last pay-back. */
+  doneMonth: YearMonth;
+  /** True when an earlier pay-back is still running, so the two are combined. */
+  stacked: boolean;
+}
+
+/**
+ * Borrow `amount` more from a goal in `month`, paying back `payback` a month. A fresh pay-back
+ * starts next month. When one is already running, the two run together from now on: what is
+ * still owed plus the new amount, at both monthly amounts added up.
+ */
+export function planBorrow(prev: Goal['borrowed'], amount: Cents, payback: Cents, month: YearMonth): BorrowPlan {
+  const running = !!prev && borrowedLeft(prev, month) > 0 && cents(prev.monthly) > 0;
+  let start: YearMonth, total: Cents, monthly: Cents;
+  if (!running) {
+    start = addMonths(month, 1);
+    total = amount;
+    monthly = payback;
+  } else {
+    start = prev!.start && prev!.start > month ? prev!.start : month;
+    total = borrowedLeft(prev, start) + amount;
+    monthly = cents(prev!.monthly) + payback;
+  }
+  const months = monthly > 0 ? Math.ceil(total / monthly) : 1;
+  return { borrowed: { amount: total, monthly, start }, doneMonth: addMonths(start, Math.max(1, months) - 1), stacked: running };
+}
 
 /** Count of txns waiting in Review. */
 export const unreviewedCount = (s: State) => Object.values(s.txns).filter((t) => !t.reviewed).length;
@@ -237,11 +289,12 @@ function monthTotals(s: State, month: YearMonth): MonthTotals {
   return r;
 }
 
-export function paySplit(s: State): PaySplit {
+/** `month` decides which borrowed pay-backs are still running (default: all that are not finished). */
+export function paySplit(s: State, month?: YearMonth): PaySplit {
   const monthlyPay = s.plan.monthlyPay;
   const bills = billsPlannedOf(s);
   const everyday = everydayBudgetOf(s);
-  const savings = savingsPlannedOf(s);
+  const savings = savingsPlannedOf(s, month);
   const notPlanned = monthlyPay - bills - everyday - savings;
   return { monthlyPay, bills, everyday, savings, notPlanned, overPlanned: notPlanned < 0 };
 }
@@ -379,7 +432,7 @@ export function monthSummary(s: State, today: ISODate): MonthSummary {
       spent: weekSpent,
       total: weekFree + weekSpent,
     },
-    pay: paySplit(s),
+    pay: paySplit(s, month),
     nextPayday: nextPayDate(today, s.plan.payDays),
     unreviewed: unreviewedCount(s),
   };
@@ -433,7 +486,7 @@ export function goalRow(g: Goal, today: ISODate): GoalRow {
   const remaining = Math.max(0, target - saved);
   const monthsLeft = monthsLeftFor(g.targetMonth, today);
   const need = Math.ceil(remaining / monthsLeft);
-  const contribution = contributionOf(g);
+  const contribution = contributionOf(g, monthOf(today));
   return {
     goal: g,
     remaining,

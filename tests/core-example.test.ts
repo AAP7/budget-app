@@ -101,7 +101,10 @@ describe('example world (mockups)', () => {
     expect(no.verdict).toBe('no');
     expect(no.body).toContain('$392 more');
     expect(no.options[0].body).toBe('New goal: $900 by March at $300 a month. Safe to spend stays as it is.');
-    expect(no.options[2].body).toBe('Pay it back at $150 a month once the current pay-back ends in April, done by October.');
+    // The tire pay-back ($800 left, $160 a month) is still running, so the two run together:
+    // $1,700 at $310 a month from December is done by May.
+    expect(no.options[2].body).toBe('Pay it back at $150 a month on top of your current pay-back ($310 a month in all), done by May.');
+    expect(no.options[2].borrowed).toEqual({ amount: 170000, monthly: 31000, start: '2026-12' });
   });
 
   it('paycheck receipt', () => {

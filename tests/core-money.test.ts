@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { accountBalances, goalRow, goalsSummary, monthSummary, monthsLeftFor, resolveCategory } from '../src/core/money';
+import {
+  accountBalances,
+  borrowedLeft,
+  goalRow,
+  goalsSummary,
+  monthSummary,
+  monthsLeftFor,
+  paybackOf,
+  planBorrow,
+  resolveCategory,
+} from '../src/core/money';
 import { randomWorld, world } from './core-helpers';
 
 const base = {
@@ -285,6 +295,34 @@ describe('money: edge cases (review)', () => {
     const s = world({ monthlyPay: 100000, goals: [{ ...g, borrowed: { amount: 0, monthly: 16000, reason: 'x' } }] });
     expect(monthSummary(s, '2026-12-18').pay.savings).toBe(24000);
     expect(goalsSummary(s, '2026-12-18').monthlyTotal).toBe(24000);
+  });
+
+  it('a pay-back with a start month counts down and stops when paid off', () => {
+    const b = { amount: 50000, monthly: 20000, reason: 'x', start: '2027-01' };
+    expect(borrowedLeft(b, '2026-12')).toBe(50000);
+    expect(borrowedLeft(b, '2027-01')).toBe(50000);
+    expect(borrowedLeft(b, '2027-03')).toBe(10000);
+    expect(borrowedLeft(b, '2027-04')).toBe(0);
+    const g = { id: 'e', name: 'E', target: 0, saved: 0, targetMonth: '2027-12', monthly: 1000, borrowed: b };
+    expect(paybackOf(g, '2026-12')).toBe(0); // not started yet
+    expect(paybackOf(g, '2027-02')).toBe(20000);
+    expect(paybackOf(g, '2027-03')).toBe(10000); // last month pays only what is left
+    expect(paybackOf(g, '2027-04')).toBe(0);
+    expect(goalRow(g, '2027-05-01').contribution).toBe(1000);
+  });
+
+  it('borrowing again while a pay-back runs combines them from this month', () => {
+    const fresh = planBorrow(undefined, 90000, 15000, '2026-12');
+    expect(fresh).toEqual({ borrowed: { amount: 90000, monthly: 15000, start: '2027-01' }, doneMonth: '2027-06', stacked: false });
+    const prev = { amount: 80000, monthly: 16000, reason: 'Car tires', start: '2026-12' };
+    // Feb: Dec and Jan paid → 48,000 left + 90,000 new, at 31,000 a month from Feb → 5 months.
+    expect(planBorrow(prev, 90000, 15000, '2027-02')).toEqual({
+      borrowed: { amount: 138000, monthly: 31000, start: '2027-02' },
+      doneMonth: '2027-06',
+      stacked: true,
+    });
+    // A finished pay-back is replaced, not added to.
+    expect(planBorrow(prev, 90000, 15000, '2027-06').stacked).toBe(false);
   });
 
   it('goal pct stays within 0..1', () => {

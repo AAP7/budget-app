@@ -193,6 +193,23 @@ describe('store', () => {
     b.close();
   });
 
+  it('remote ops that fail to save are applied on a retry, not skipped as already seen', async () => {
+    const a = await openStore({ dbName: name(), deviceId: 'dev-a' });
+    const ops = exampleOps('dev-x');
+    const addOps = a.db.addOps;
+    a.db.addOps = async () => {
+      throw new Error('QuotaExceededError');
+    };
+    await expect(a.applyRemote(ops)).rejects.toThrow(/Quota/);
+    expect(a.opCount()).toBe(0);
+    a.db.addOps = addOps;
+    await a.applyRemote(ops);
+    expect(a.state()).toEqual(materialize(ops));
+    expect(a.opCount()).toBeGreaterThan(0);
+    expect((await a.db.allOps()).length).toBe(a.opCount());
+    a.close();
+  });
+
   it('exportAll / replaceAll round trip', async () => {
     const a = await openStore({ dbName: name(), deviceId: 'dev-a' });
     await a.applyRemote(exampleOps('dev-x'));

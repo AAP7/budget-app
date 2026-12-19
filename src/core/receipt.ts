@@ -100,12 +100,13 @@ export function paycheckReceipt(s: State, txnId: ID): Receipt | null {
     b.monthlyBudget - a.monthlyBudget || a.name.localeCompare(b.name);
   const billCats = activeCategories(s, 'bills').sort(byBudget);
   const dayCats = activeCategories(s, 'everyday').sort(byBudget);
-  const goals = activeGoals(s).filter((g) => contributionOf(g) > 0);
+  const payMonth = monthOf(txn.date);
+  const goals = activeGoals(s).filter((g) => contributionOf(g, payMonth) > 0);
 
   const bills = planned ? roundDollars(billsPlannedOf(s) / n) : 0;
   let everyday = planned ? roundDollars(everydayBudgetOf(s) / n) : 0;
   const items: ReceiptGoalItem[] = planned
-    ? goals.map((g) => ({ goalId: g.id, name: g.name, amount: roundDollars(contributionOf(g) / n) }))
+    ? goals.map((g) => ({ goalId: g.id, name: g.name, amount: roundDollars(contributionOf(g, payMonth) / n) }))
     : [];
   const savings = () => items.reduce((a, i) => a + i.amount, 0);
 

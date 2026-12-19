@@ -47,6 +47,9 @@ jobs:
 
       - name: Build
         run: npm run build
+        env:
+          # Lets the app refuse a sync key that can also change this repo, even on a custom domain.
+          VITE_APP_REPO: ${{ github.repository }}
 
       - name: Upload site for Pages
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

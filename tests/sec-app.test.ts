@@ -2,13 +2,13 @@
 import 'fake-indexeddb/auto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
-// Minimal browser globals for app.svelte.ts (vitest runs in node).
+// Minimal browser globals for session.svelte.ts (vitest runs in node).
 const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
 vi.stubGlobal('document', doc);
 vi.stubGlobal('location', { hash: '#/' });
 afterAll(() => vi.unstubAllGlobals());
 
-const { app, LOCK_AFTER_MS } = await import('../src/ui/app.svelte');
+const { app, LOCK_AFTER_MS } = await import('../src/ui/session.svelte');
 const { createVault, loadVault } = await import('../src/ui/lib/vault');
 
 const { key, vault } = await createVault('123456');
@@ -65,14 +65,28 @@ describe('app session', () => {
     }
   });
 
-  it('wipe deletes every database, so nothing is left to unlock', async () => {
+  it('moves to the new day after midnight while the app stays open', () => {
+    const before = app.today;
+    app.refreshToday('2099-01-02');
+    expect(app.today).toBe('2099-01-02');
+    app.refreshToday(before);
+    expect(app.today).toBe(before);
+  });
+
+  it("wipe deletes this app's databases, so nothing is left to unlock, and leaves other apps' alone", async () => {
+    // Another Pages site of the same user shares the <user>.github.io origin.
+    await new Promise<void>((resolve, reject) => {
+      const r = indexedDB.open('other-app', 1);
+      r.onsuccess = () => { r.result.close(); resolve(); };
+      r.onerror = () => reject(r.error);
+    });
     await app.openWith(key, vault.deviceId);
     app.enter();
     await app.store!.put('txns', { id: 't1', date: '2026-12-18', amount: -685, payee: 'Tim Hortons', accountId: 'x', categoryId: null, reviewed: true });
     await app.wipe();
     expect(app.phase).toBe('welcome');
     expect(app.key).toBeNull();
-    expect(await indexedDB.databases()).toEqual([]);
+    expect((await indexedDB.databases()).map((d) => d.name)).toEqual(['other-app']);
     expect(await loadVault()).toBeUndefined();
   });
 });

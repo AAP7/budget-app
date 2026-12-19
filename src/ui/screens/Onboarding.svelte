@@ -3,9 +3,9 @@
   import MoneyField from '../components/MoneyField.svelte';
   import Icon from '../components/Icon.svelte';
   import RecoveryKit from '../components/RecoveryKit.svelte';
-  import { app } from '../app.svelte';
+  import { app } from '../session.svelte';
   import { go } from '../router.svelte';
-  import { createVault, markRecoveryChecked } from '../lib/vault';
+  import { createVault, markRecoveryChecked, NEW_PIN_MIN, PIN_MAX } from '../lib/vault';
   import { joinWithRepo, syncService, plainError, guessDeviceName } from '../lib/sync.svelte';
   import { NEW_TOKEN_URL } from '../../core/sync/github';
   import { normalizeRecoveryCode } from '../../core/crypto';
@@ -328,12 +328,12 @@
   {:else if step === 'pin' || step === 'pin2'}
     <div class="center-col">
       <h1 class="h1">{step === 'pin' ? 'Create a PIN' : 'Type it again'}</h1>
-      <p class="muted small">{step === 'pin' ? 'At least 6 digits. It unlocks your budget on this device only and never leaves it.' : 'Just to be sure.'}</p>
+      <p class="muted small">{step === 'pin' ? 'At least 8 digits. It unlocks your budget on this device only and never leaves it.' : 'Just to be sure.'}</p>
       <p class="error" role="alert">{error}</p>
       {#if busy}
         <p class="muted" aria-live="polite">Locking your budget with your PIN… this takes a moment on purpose.</p>
       {:else}
-        {#key step}<PinPad bind:value={pin} onsubmit={onPin} label={step === 'pin' ? 'New PIN' : 'Confirm PIN'} />{/key}
+        {#key step}<PinPad bind:value={pin} min={NEW_PIN_MIN} max={PIN_MAX} onsubmit={onPin} label={step === 'pin' ? 'New PIN' : 'Confirm PIN'} />{/key}
         <button type="button" class="btn ghost" onclick={prev}>Back</button>
       {/if}
     </div>
